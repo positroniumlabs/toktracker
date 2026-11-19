@@ -106,14 +106,24 @@ def _api_key_payload(api_key_name: Optional[str] = None) -> Dict[str, Any]:
 
 
 def configured_api_key_entries() -> List[ApiKeyEntry]:
-    """Aktive API-Keys: Env-Liste (bzw. Legacy-Env-Key) vor Settings-DB."""
-    entries = config.api_key_entries
-    if entries:
-        return entries
+    """
+    Aktive API-Keys: Env-Keys plus verwaltete Settings-Keys.
+
+    Env-Keys (``TIKTOK_API_KEYS``/``TIKTOK_API_KEY``) bleiben immer aktiv und
+    sind schreibgeschützt. Über die UI verwaltete Keys liegen in
+    ``settings.api_keys`` und werden ergänzt, damit neue Keys auch dann
+    funktionieren, wenn noch ein Legacy-Env-Key gesetzt ist.
+    """
+    entries = list(config.api_key_entries)
+    seen = {entry.secret for entry in entries}
 
     settings = get_settings()
     raw = settings.get("api_keys") or settings.get("api_key") or ""
-    return parse_api_key_entries(str(raw))
+    for entry in parse_api_key_entries(str(raw)):
+        if entry.secret not in seen:
+            entries.append(entry)
+            seen.add(entry.secret)
+    return entries
 
 
 def match_configured_api_key(provided: str) -> Optional[str]:

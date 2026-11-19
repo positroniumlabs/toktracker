@@ -34,6 +34,15 @@ class TrackActionRequest(BaseModel):
     auto_reconnect: bool = Field(True, description="Ob der Worker bei Offline-Status weiter pollen soll")
 
 
+class ApiKeyCreateRequest(BaseModel):
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=32,
+        description="Eindeutiger Name des API-Keys (A-Z, a-z, 0-9, _ und -)",
+    )
+
+
 class StreamerAlertCreateRequest(BaseModel):
     streamer_id: Optional[int] = Field(None, description="Interne Streamer-ID (alternativ username angeben)")
     username: Optional[str] = Field(None, description="TikTok @username des Streamers")

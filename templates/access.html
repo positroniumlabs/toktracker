@@ -4,7 +4,7 @@
 {% block title %}{{ brand_name }} – Zugriff, Whitelist &amp; Rollen{% endblock %}
 
 {% block head %}
-    <link rel="stylesheet" href="static/access.css?v=2.1.0" />
+    <link rel="stylesheet" href="static/access.css?v=2.2.0" />
 {% endblock %}
 
 {% block content %}
@@ -86,6 +86,61 @@
             <div class="sub">Vollzugriff</div>
         </div>
     </div>
+
+    {% if can_manage_settings %}
+    <section class="box" id="accessApiKeysBox">
+        <div class="box-header">
+            <div>
+                <h2>API-Keys</h2>
+                <div class="section-hint">
+                    Benannte Schlüssel für externe Consumer. Env-Keys
+                    (<code>TIKTOK_API_KEY</code>/<code>TIKTOK_API_KEYS</code>) sind
+                    schreibgeschützt und bleiben immer aktiv; verwaltete Keys werden
+                    zusätzlich in den Einstellungen gespeichert.
+                </div>
+            </div>
+            <span class="mono muted" id="apiKeysMeta">–</span>
+        </div>
+
+        <form id="formCreateApiKey" class="inline-form access-add-form">
+            <input
+                type="text"
+                id="apiKeyNewName"
+                placeholder="Name, z.B. monitoring"
+                pattern="[A-Za-z0-9_-]{1,32}"
+                maxlength="32"
+                autocomplete="off"
+                required
+            />
+            <button type="submit" class="primary sm">Key erzeugen</button>
+        </form>
+
+        <div id="apiKeySecretBox" class="access-api-secret" hidden>
+            <div class="section-hint"><strong>Neuer Key – wird nur einmal angezeigt:</strong></div>
+            <div class="access-api-secret-row">
+                <code id="apiKeySecretValue" class="mono"></code>
+                <button type="button" class="sm" id="btnCopyApiKey">Kopieren</button>
+            </div>
+            <div class="section-hint">Jetzt kopieren und sicher hinterlegen. Danach ist der Key nicht mehr sichtbar.</div>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Quelle</th>
+                        <th>Key</th>
+                        <th>Aktion</th>
+                    </tr>
+                </thead>
+                <tbody id="apiKeysBody">
+                    <tr><td colspan="4" class="muted">Lade API-Keys...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
 
     <section class="box" id="accessPendingBox">
         <div class="box-header">
@@ -326,5 +381,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="static/access.js?v=2.1.0"></script>
+<script src="static/access.js?v=2.2.0"></script>
 {% endblock %}

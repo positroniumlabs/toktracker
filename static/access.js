@@ -245,6 +245,78 @@
         state.users = data.users || [];
         state.accessMode = data.access_mode || "whitelist";
         render();
+        if (el("apiKeysBody")) {
+            await loadApiKeys();
+        }
+    }
+
+    function renderApiKeyRows(data) {
+        var rows = [];
+        (data.env || []).forEach(function (key) {
+            rows.push(
+                "<tr>" +
+                    "<td><strong>" + esc(key.name) + "</strong></td>" +
+                    '<td><span class="status-tag">ENV</span></td>' +
+                    '<td class="mono muted">' + esc(key.masked) + "</td>" +
+                    '<td class="muted">schreibgeschützt</td>' +
+                    "</tr>"
+            );
+        });
+        (data.managed || []).forEach(function (key) {
+            rows.push(
+                "<tr>" +
+                    "<td><strong>" + esc(key.name) + "</strong></td>" +
+                    '<td><span class="status-tag live">VERWALTET</span></td>' +
+                    '<td class="mono muted">' + esc(key.masked) + "</td>" +
+                    '<td class="access-key-actions">' +
+                    '<button type="button" class="sm" data-key-action="rotate" data-key-name="' +
+                    esc(key.name) +
+                    '">Rotieren</button>' +
+                    '<button type="button" class="sm" data-key-action="delete" data-key-name="' +
+                    esc(key.name) +
+                    '">Löschen</button>' +
+                    "</td>" +
+                    "</tr>"
+            );
+        });
+        if (data.legacy_db) {
+            rows.push(
+                "<tr>" +
+                    "<td><strong>legacy (settings.api_key)</strong></td>" +
+                    '<td><span class="status-tag">LEGACY</span></td>' +
+                    '<td class="mono muted">' + esc(data.legacy_db.masked) + "</td>" +
+                    '<td class="muted">schreibgeschützt</td>' +
+                    "</tr>"
+            );
+        }
+        var body = el("apiKeysBody");
+        if (body) {
+            body.innerHTML = rows.length
+                ? rows.join("")
+                : '<tr><td colspan="4" class="muted">Noch keine API-Keys.</td></tr>';
+        }
+        var meta = el("apiKeysMeta");
+        if (meta) {
+            var count =
+                (data.env || []).length +
+                (data.managed || []).length +
+                (data.legacy_db ? 1 : 0);
+            meta.textContent = count + " Einträge · " + (data.effective_count || 0) + " aktiv";
+        }
+    }
+
+    async function loadApiKeys() {
+        var data = await fetchJSON("api/v1/api-keys");
+        renderApiKeyRows(data);
+    }
+
+    function showApiKeySecret(name, secret) {
+        var box = el("apiKeySecretBox");
+        var value = el("apiKeySecretValue");
+        if (!box || !value) return;
+        value.textContent = secret;
+        box.hidden = false;
+        box.setAttribute("data-key-name", name || "");
     }
 
     async function updateUser(identifier, isAllowed, role) {
@@ -528,6 +600,79 @@
                     showToast("Eintrag entfernt.");
                 } else if (action === "permissions") {
                     await openPermissions(button.getAttribute("data-id"));
+                }
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        var apiKeyForm = el("formCreateApiKey");
+        if (apiKeyForm) {
+            apiKeyForm.addEventListener("submit", async function (event) {
+                event.preventDefault();
+                var nameInput = el("apiKeyNewName");
+                if (!nameInput) return;
+                try {
+                    var result = await fetchJSON("api/v1/api-keys", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ name: nameInput.value.trim() }),
+                    });
+                    nameInput.value = "";
+                    showApiKeySecret(result.name, result.secret);
+                    await loadApiKeys();
+                    showToast("API-Key erzeugt.");
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        }
+
+        var copyApiKey = el("btnCopyApiKey");
+        if (copyApiKey) {
+            copyApiKey.addEventListener("click", function () {
+                var value = el("apiKeySecretValue");
+                if (!value || !value.textContent) return;
+                if (window.navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard
+                        .writeText(value.textContent)
+                        .then(function () {
+                            showToast("API-Key kopiert.");
+                        })
+                        .catch(function () {
+                            showToast("Kopieren fehlgeschlagen.", true);
+                        });
+                } else {
+                    showToast("Kopieren wird von diesem Browser nicht unterstützt.", true);
+                }
+            });
+        }
+
+        document.addEventListener("click", async function (event) {
+            var button =
+                event.target && event.target.closest
+                    ? event.target.closest("button[data-key-action]")
+                    : null;
+            if (!button) return;
+            var action = button.getAttribute("data-key-action");
+            var name = button.getAttribute("data-key-name");
+            try {
+                if (action === "rotate") {
+                    if (!window.confirm("Key '" + name + "' rotieren? Der alte Key wird sofort ungültig.")) return;
+                    var rotated = await fetchJSON(
+                        "api/v1/api-keys/" + encodeURIComponent(name),
+                        { method: "PUT" }
+                    );
+                    showApiKeySecret(rotated.name, rotated.secret);
+                    await loadApiKeys();
+                    showToast("API-Key rotiert.");
+                } else if (action === "delete") {
+                    if (!window.confirm("Key '" + name + "' löschen? Der Key wird sofort ungültig.")) return;
+                    await fetchJSON("api/v1/api-keys/" + encodeURIComponent(name), {
+                        method: "DELETE",
+                    });
+                    await loadApiKeys();
+                    showToast("API-Key gelöscht.");
                 }
             } catch (err) {
                 showToast(err.message, true);

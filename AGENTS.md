@@ -158,12 +158,15 @@ verwenden, statt pauschal `verify_admin_or_api_key` zu nehmen.
 
 Mehrere benannte API-Keys laufen über `TIKTOK_API_KEYS` (Env) bzw. das
 Settings-Feld `api_keys` im Format `name:key,name2:key2`; der Legacy-Key
-`TIKTOK_API_KEY`/`api_key` bleibt gültig. Parser und konstantes Matching liegen
-in [`shared/api_keys.py`](./shared/api_keys.py), die Auflösung in
+`TIKTOK_API_KEY`/`api_key` bleibt gültig. Env- und DB-Keys werden **kombiniert**
+(nicht überschrieben), damit über die UI angelegte Keys auch bei gesetztem
+Legacy-Env-Key wirken. Parser und konstantes Matching liegen in
+[`shared/api_keys.py`](./shared/api_keys.py), die Auflösung in
 `configured_api_key_entries()` / `match_configured_api_key()` in
 [`shared/api_deps.py`](./shared/api_deps.py). Neue Prüfstellen müssen diese
-Helfer nutzen, nicht `config.api_key` direkt. Details:
-[`docs/api-keys.md`](./docs/api-keys.md).
+Helfer nutzen, nicht `config.api_key` direkt. Die Verwaltung liegt unter
+`/access` (Recht `settings.manage`) über [`routers/api_keys.py`](./routers/api_keys.py).
+Details: [`docs/api-keys.md`](./docs/api-keys.md).
 
 ### Identität & zusätzliche APIs
 

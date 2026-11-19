@@ -19,17 +19,31 @@ name:key,name2:key2,...
   Vorkommen als Trenner interpretiert (der Rest ist der Key).
 - Empfehlung: zufällige Hex-/Base64-Werte verwenden.
 
-## Quellen und Vorrang
+## Quellen und Kombination
 
-| Quelle | Beispiel | Vorrang |
+| Quelle | Beispiel | Verhalten |
 | :--- | :--- | :--- |
-| Env `TIKTOK_API_KEYS` | `bot:k1,monitor:k2` | 1 |
-| Env `TIKTOK_API_KEY` (Legacy) | `k1` | 2 (nur wenn `TIKTOK_API_KEYS` leer ist) |
-| Settings `api_keys` (DB) | `bot:k1,monitor:k2` | 3 (nur wenn beide Env-Quellen leer sind) |
-| Settings `api_key` (DB, Legacy) | `k1` | 4 (nur wenn `api_keys` leer ist) |
+| Env `TIKTOK_API_KEYS` | `bot:k1,monitor:k2` | immer aktiv, schreibgeschützt |
+| Env `TIKTOK_API_KEY` (Legacy) | `k1` | immer aktiv, schreibgeschützt |
+| Settings `api_keys` (DB) | `bot:k1,monitor:k2` | wird zusätzlich zu den Env-Keys aktiv |
+| Settings `api_key` (DB, Legacy) | `k1` | wird zusätzlich aktiv, schreibgeschützt |
 
-Die Settings-Werte lassen sich über `POST /api/settings` (Recht
-`settings.manage`) pflegen:
+Die effektiven Keys sind die **Vereinigung** aus Env- und DB-Keys; doppelte
+Secrets werden einmal gezählt. Dadurch funktionieren neue, über die UI
+angelegte Keys auch dann, wenn noch ein Legacy-Env-Key gesetzt ist.
+
+## Verwaltung über die Weboberfläche
+
+Unter **`/access` → API-Keys** (Recht `settings.manage`) lassen sich Keys
+anlegen, rotieren und löschen:
+
+- Env-Keys erscheinen als `ENV` und sind schreibgeschützt.
+- Verwaltete Keys erscheinen als `VERWALTET`; das Secret wird beim Anlegen und
+  Rotieren **einmal** angezeigt und muss dann kopiert werden.
+- Ein gelöschter oder rotierter Key ist sofort ungültig (Settings-Cache wird
+  invalidiert).
+
+Alternativ weiterhin über `POST /api/settings`:
 
 ```json
 { "api_keys": "bot:neuer-key,monitor:anderer-key" }
