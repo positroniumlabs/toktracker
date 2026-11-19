@@ -163,6 +163,149 @@ def _init_schema() -> None:
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
+        # Rollup-Tabellen: voraggregierte Gift-Daten für schnelle Analytics.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_daily (
+                day DATE NOT NULL,
+                streamer_id BIGINT NOT NULL,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                total_gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, streamer_id),
+                KEY idx_gift_daily_streamer (streamer_id, day)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_daily_sender (
+                day DATE NOT NULL,
+                streamer_id BIGINT NOT NULL,
+                sender_username VARCHAR(191) NOT NULL,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                sender_nickname VARCHAR(255) DEFAULT '',
+                is_super_fan TINYINT NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, streamer_id, sender_username),
+                KEY idx_gift_daily_sender_sender (day, sender_username),
+                KEY idx_gift_daily_sender_streamer (streamer_id, day),
+                KEY idx_gift_daily_sender_cover (
+                    day, sender_username, total_coins, gifts_sent, events_count,
+                    usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high
+                )
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_daily_gift (
+                day DATE NOT NULL,
+                streamer_id BIGINT NOT NULL,
+                gift_name VARCHAR(255) NOT NULL,
+                diamond_count INT NOT NULL,
+                gift_id INT NOT NULL DEFAULT 0,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, streamer_id, gift_name, diamond_count),
+                KEY idx_gift_daily_gift_streamer (streamer_id, day)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_hourly (
+                hour_start DATETIME NOT NULL,
+                streamer_id BIGINT NOT NULL,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                total_gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_gross DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                PRIMARY KEY (hour_start, streamer_id),
+                KEY idx_gift_hourly_streamer (streamer_id, hour_start)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_session (
+                session_id BIGINT NOT NULL PRIMARY KEY,
+                streamer_id BIGINT NOT NULL,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                total_gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                KEY idx_gift_session_streamer (streamer_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_sender_top (
+                period VARCHAR(8) NOT NULL,
+                sender_username VARCHAR(191) NOT NULL,
+                events_count BIGINT NOT NULL DEFAULT 0,
+                gifts_sent BIGINT NOT NULL DEFAULT 0,
+                total_coins BIGINT NOT NULL DEFAULT 0,
+                usd_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                usd_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_low DECIMAL(14,4) NOT NULL DEFAULT 0,
+                eur_net_high DECIMAL(14,4) NOT NULL DEFAULT 0,
+                sender_nickname VARCHAR(255) DEFAULT '',
+                is_super_fan TINYINT NOT NULL DEFAULT 0,
+                updated_at DATETIME NOT NULL,
+                PRIMARY KEY (period, sender_username),
+                KEY idx_gift_sender_top_coins (period, total_coins)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gift_period_stats (
+                period VARCHAR(8) NOT NULL PRIMARY KEY,
+                unique_gifters BIGINT NOT NULL DEFAULT 0,
+                updated_at DATETIME NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telegram_users (
@@ -425,6 +568,13 @@ def _init_schema() -> None:
         _ensure_index(conn, "tiktok_battles", "idx_battles_battle_id", "battle_id")
         _ensure_index(conn, "tiktok_battles", "idx_battles_result", "result")
         _ensure_index(conn, "tiktok_battles", "idx_battles_opponent", "opponent_username")
+        _ensure_index(
+            conn,
+            "gift_daily_sender",
+            "idx_gift_daily_sender_cover",
+            "day, sender_username, total_coins, gifts_sent, events_count, "
+            "usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high",
+        )
         _ensure_index(conn, "streamer_alerts", "idx_streamer_alerts_chat", "chat_id")
         _ensure_index(conn, "streamer_group_members", "idx_group_members_group", "group_id")
         _ensure_index(conn, "streamer_group_members", "idx_group_members_streamer", "streamer_id")

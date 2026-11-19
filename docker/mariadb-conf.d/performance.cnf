@@ -1,0 +1,6 @@
+# MariaDB-Performance: Der Arbeits-Satz (gift_events/chat_messages/api_calls)
+# passt nicht in den 128-MB-Default. 1 GB hält die heißen Indizes/Seiten im
+# Speicher; bei weiterem Wachstum schrittweise erhöhen (Host-RAM beachten).
+[mysqld]
+innodb_buffer_pool_size = 1G
+innodb_buffer_pool_instances = 1

@@ -26,8 +26,13 @@ from shared.db.alerts import (  # noqa: F401
 )
 from shared.db.analytics import (  # noqa: F401
     _OVERVIEW_CACHE_TTL,
+    _cutoff_clause,
     _overview_cache,
     _overview_cache_lock,
+    _redis_analytics_get,
+    _redis_analytics_set,
+    _rollups_ready,
+    _schedule_analytics_refresh,
     _scope_sql,
     _scope_streamer_ids,
     build_streamer_bot_report,
@@ -78,6 +83,7 @@ from shared.db.donors import (  # noqa: F401
     toggle_donor_vip,
 )
 from shared.db.gifts import (  # noqa: F401
+    _update_gift_rollups,
     record_gift_event,
 )
 from shared.db.groups import (  # noqa: F401
@@ -114,6 +120,11 @@ from shared.db.revenue import (  # noqa: F401
     list_revenue_profiles,
     revenue_profile_summary,
     update_revenue_profile,
+)
+from shared.db.rollups import (  # noqa: F401
+    _rebuild_with_connection,
+    rebuild_gift_rollups,
+    rebuild_period_caches,
 )
 from shared.db.schema import (  # noqa: F401
     _db_init_lock,
@@ -164,6 +175,11 @@ from shared.db.users import (  # noqa: F401
     upsert_telegram_user_permission,
 )
 from shared.db.web_analytics import (  # noqa: F401
+    _api_call_writer_loop,
+    _ensure_api_call_writer,
+    _write_api_calls,
+    cleanup_old_api_calls,
+    flush_api_calls,
     get_api_analytics_overview,
     get_site_analytics_overview,
     record_api_call,
@@ -183,6 +199,11 @@ __all__ = [
     "_open_connection",
     "get_db",
     "_get_period_cutoff",
+    "_cutoff_clause",
+    "_redis_analytics_get",
+    "_redis_analytics_set",
+    "_rollups_ready",
+    "_schedule_analytics_refresh",
     "_scope_sql",
     "_scope_streamer_ids",
     "_settings_cache",
@@ -307,6 +328,15 @@ __all__ = [
     "record_page_view",
     "record_bot_session",
     "record_api_call",
+    "flush_api_calls",
+    "cleanup_old_api_calls",
+    "_write_api_calls",
+    "_api_call_writer_loop",
+    "_ensure_api_call_writer",
+    "_update_gift_rollups",
+    "_rebuild_with_connection",
+    "rebuild_gift_rollups",
+    "rebuild_period_caches",
     "get_api_analytics_overview",
     "get_site_analytics_overview",
 ]

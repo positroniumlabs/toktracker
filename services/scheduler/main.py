@@ -9,8 +9,11 @@ from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import KEY_HEARTBEAT_SCHEDULER, LOCK_SCHEDULER
 from shared.database import (
+    cleanup_old_api_calls,
     cleanup_old_chat_messages,
+    get_settings,
     init_db,
+    rebuild_period_caches,
 )
 from system_service import get_system_health
 from tiktok_service import refresh_donor_tier_cache
@@ -124,24 +127,48 @@ async def main():
     async def _maintenance_loop():
         while not stop_event.is_set():
             try:
-                logger.info("Führe geplante Wartungsaufgaben aus (Chat Cleanup & Donor Cache)...")
-                await asyncio.to_thread(cleanup_old_chat_messages, days=7)
+                logger.info("Führe geplante Wartungsaufgaben aus (Retention & Donor Cache)...")
+                removed_chat = 0
+                if config.chat_retention_days > 0:
+                    removed_chat = await asyncio.to_thread(
+                        cleanup_old_chat_messages, days=config.chat_retention_days
+                    )
+                removed_calls = await asyncio.to_thread(
+                    cleanup_old_api_calls, days=config.api_calls_retention_days
+                )
                 await asyncio.to_thread(refresh_donor_tier_cache)
+                logger.info(
+                    "Retention: %s Chat-Nachrichten und %s API-Calls entfernt.",
+                    removed_chat,
+                    removed_calls,
+                )
             except Exception as exc:
                 logger.debug("Fehler im Wartungs-Job: %s", exc)
 
             await asyncio.sleep(21600.0)
 
+    # 5. Perioden-Caches für Top-Gifter/Unique-KPIs (alle 5 Minuten)
+    async def _period_cache_loop():
+        while not stop_event.is_set():
+            try:
+                if get_settings().get("gift_rollups_ready"):
+                    await asyncio.to_thread(rebuild_period_caches)
+            except Exception as exc:
+                logger.debug("Fehler im Perioden-Cache-Job: %s", exc)
+            await asyncio.sleep(300.0)
+
     t1 = asyncio.create_task(_heartbeat_loop())
     t2 = asyncio.create_task(_report_job_loop())
     t3 = asyncio.create_task(_disk_health_loop())
     t4 = asyncio.create_task(_maintenance_loop())
+    t5 = asyncio.create_task(_period_cache_loop())
 
     await stop_event.wait()
     t1.cancel()
     t2.cancel()
     t3.cancel()
     t4.cancel()
+    t5.cancel()
 
     if config.has_redis:
         await bus.release_lease(LOCK_SCHEDULER, instance_id)

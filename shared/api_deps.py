@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Cookie, Header, HTTPException, Query, Request
 
+from shared.api_keys import ApiKeyEntry, match_api_key, parse_api_key_entries
 from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.config import config
 from shared.database import (
@@ -94,13 +95,33 @@ def session_payload_from_request(request: Request) -> Optional[Dict[str, Any]]:
     return verify_session_token(token)
 
 
-def _api_key_payload() -> Dict[str, Any]:
+def _api_key_payload(api_key_name: Optional[str] = None) -> Dict[str, Any]:
     return {
         "sub": "api_key",
         "role": ROLE_ADMIN,
         "is_allowed": True,
         "permissions": sorted(ALL_PERMISSIONS),
+        "api_key_name": api_key_name,
     }
+
+
+def configured_api_key_entries() -> List[ApiKeyEntry]:
+    """Aktive API-Keys: Env-Liste (bzw. Legacy-Env-Key) vor Settings-DB."""
+    entries = config.api_key_entries
+    if entries:
+        return entries
+
+    settings = get_settings()
+    raw = settings.get("api_keys") or settings.get("api_key") or ""
+    return parse_api_key_entries(str(raw))
+
+
+def match_configured_api_key(provided: str) -> Optional[str]:
+    """Liefert den Namen des passenden API-Keys oder ``None``."""
+    clean = (provided or "").strip()
+    if not clean:
+        return None
+    return match_api_key(clean, configured_api_key_entries())
 
 
 def resolve_access_payload(
@@ -121,10 +142,10 @@ def resolve_access_payload(
             )
         return session_payload
 
-    configured_key = (config.api_key or get_settings().get("api_key") or "").strip()
     provided = provided_api_key(x_api_key, api_key)
-    if api_key_matches(provided, configured_key):
-        return _api_key_payload()
+    matched_name = match_configured_api_key(provided)
+    if matched_name:
+        return _api_key_payload(matched_name)
 
     raise HTTPException(
         status_code=401,

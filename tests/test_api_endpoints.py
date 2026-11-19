@@ -110,6 +110,45 @@ class TestApiEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertIn("workers_running", data)
         self.assertIn("telegram_bot", data)
 
+    async def test_v1_aliases_are_registered(self):
+        aliases = (
+            ("GET", "/api/v1/settings"),
+            ("POST", "/api/v1/settings"),
+            ("GET", "/api/v1/revenue/profiles"),
+            ("POST", "/api/v1/revenue/profiles/1"),
+            ("POST", "/api/v1/revenue/assign"),
+            ("GET", "/api/v1/export/gifts.csv"),
+            ("GET", "/api/v1/export/battles.csv"),
+            ("POST", "/api/v1/demo/seed"),
+            ("POST", "/api/v1/demo/clear"),
+        )
+        for method, path in aliases:
+            with self.subTest(method=method, path=path):
+                res = await self.client.request(method, path)
+                self.assertIn(
+                    res.status_code, (401, 403), f"{method} {path} -> {res.status_code}"
+                )
+
+    async def test_v1_aliases_work_with_admin(self):
+        cookies = {admin_auth_manager.COOKIE_NAME: self.admin_token}
+        for path in (
+            "/api/v1/settings",
+            "/api/v1/revenue/profiles",
+            "/api/v1/export/gifts.csv",
+            "/api/v1/export/battles.csv",
+        ):
+            with self.subTest(path=path):
+                res = await self.client.get(path, cookies=cookies)
+                self.assertEqual(res.status_code, 200, f"{path} -> {res.status_code}")
+
+    async def test_analytics_force_refresh_is_supported(self):
+        cookies = {admin_auth_manager.COOKIE_NAME: self.admin_token}
+        res = await self.client.get(
+            "/api/analytics?period=today&force_refresh=true", cookies=cookies
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("totals", res.json())
+
     async def test_static_assets_served(self):
         res_js = await self.client.get("/static/dashboard.js")
         self.assertEqual(res_js.status_code, 200)

@@ -23,7 +23,7 @@ from shared.config import config
 
 GATED_PAGES = ("/", "/public", "/panel", "/admin", "/stats", "/donor-radar", "/chat-intelligence", "/site-analytics")
 GATED_APIS = ("/api/overview", "/api/public/overview", "/api/analytics", "/api/battles", "/api/miniapp/data")
-PUBLIC_PATHS = ("/login", "/api/health", "/robots.txt", "/static/style.css", "/pictures/bot_avatar.jpg")
+PUBLIC_PATHS = ("/login", "/api/health", "/api/auth/me", "/robots.txt", "/static/style.css", "/pictures/bot_avatar.jpg")
 
 
 class GateTestCase(unittest.IsolatedAsyncioTestCase):
@@ -150,6 +150,15 @@ class TestGateAllowsAuthorized(GateTestCase):
         res = await self.client.get("/api/overview", headers={"X-API-Key": "test-api-key"})
         self.assertEqual(res.status_code, 200)
 
+    async def test_second_api_key_is_accepted(self):
+        previous = config.api_keys_raw
+        try:
+            config.api_keys_raw = "bot:gate-key-2"
+            res = await self.client.get("/api/overview", headers={"X-API-Key": "gate-key-2"})
+            self.assertEqual(res.status_code, 200)
+        finally:
+            config.api_keys_raw = previous
+
     async def test_invalid_token_is_rejected(self):
         res = await self.client.get("/api/overview", headers={"X-Admin-Session": "forged.token"})
         self.assertEqual(res.status_code, 401)
@@ -215,7 +224,7 @@ class TestGateLandingPage(unittest.IsolatedAsyncioTestCase):
 
 class TestGateHelpers(unittest.TestCase):
     def test_exempt_paths(self):
-        for path in ("/login", "/api/auth/telegram/verify", "/api/miniapp/auth/status", "/api/health"):
+        for path in ("/login", "/api/auth/me", "/api/auth/telegram/verify", "/api/miniapp/auth/status", "/api/health"):
             self.assertTrue(access_gate.is_exempt_path(path), path)
         self.assertTrue(access_gate.is_exempt_path("/static/common.js"))
 

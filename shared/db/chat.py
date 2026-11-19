@@ -69,7 +69,10 @@ def cleanup_old_chat_messages(days: int = 7) -> int:
     """
     Rolling Retention: Löscht Chat-Nachrichten, die älter als `days` Tage sind (Standard: 7 Tage).
     Die aggregierten Spenderprofile und Geschenk-Events (gift_events) bleiben dauerhaft erhalten!
+    `days <= 0` deaktiviert die Retention.
     """
+    if days <= 0:
+        return 0
     cutoff_dt = datetime.now() - timedelta(days=days)
     cutoff_iso = cutoff_dt.isoformat(timespec="seconds")
     cutoff_space = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")

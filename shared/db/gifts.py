@@ -20,6 +20,165 @@ from shared.db.revenue import get_revenue_profile_for_streamer
 from shared.revenue import compute_gift_revenue, normalize_profile
 
 
+def _update_gift_rollups(
+    conn: Any,
+    *,
+    streamer_id: int,
+    session_id: Optional[int],
+    day: str,
+    hour_start: str,
+    sender_username: str,
+    sender_nickname: str,
+    is_super_fan: int,
+    gift_id: int,
+    gift_name: str,
+    diamond_count: int,
+    repeat_count: int,
+    total_coins: int,
+    usd_net: float,
+    eur_net: float,
+    usd_gross: float,
+    eur_gross: float,
+    usd_net_low: float,
+    usd_net_high: float,
+    eur_net_low: float,
+    eur_net_high: float,
+) -> None:
+    """Inkrementiert die voraggregierten Gift-Tabellen (gleiche Transaktion)."""
+    conn.execute(
+        """
+        INSERT INTO gift_daily (
+            day, streamer_id, events_count, total_gifts_sent, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high
+        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            events_count = events_count + VALUES(events_count),
+            total_gifts_sent = total_gifts_sent + VALUES(total_gifts_sent),
+            total_coins = total_coins + VALUES(total_coins),
+            usd_net = usd_net + VALUES(usd_net),
+            eur_net = eur_net + VALUES(eur_net),
+            usd_gross = usd_gross + VALUES(usd_gross),
+            eur_gross = eur_gross + VALUES(eur_gross),
+            usd_net_low = usd_net_low + VALUES(usd_net_low),
+            usd_net_high = usd_net_high + VALUES(usd_net_high),
+            eur_net_low = eur_net_low + VALUES(eur_net_low),
+            eur_net_high = eur_net_high + VALUES(eur_net_high)
+        """,
+        (
+            day, streamer_id, repeat_count, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO gift_daily_sender (
+            day, streamer_id, sender_username, events_count, gifts_sent,
+            total_coins, usd_net, eur_net,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+            sender_nickname, is_super_fan
+        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            events_count = events_count + VALUES(events_count),
+            gifts_sent = gifts_sent + VALUES(gifts_sent),
+            total_coins = total_coins + VALUES(total_coins),
+            usd_net = usd_net + VALUES(usd_net),
+            eur_net = eur_net + VALUES(eur_net),
+            usd_net_low = usd_net_low + VALUES(usd_net_low),
+            usd_net_high = usd_net_high + VALUES(usd_net_high),
+            eur_net_low = eur_net_low + VALUES(eur_net_low),
+            eur_net_high = eur_net_high + VALUES(eur_net_high),
+            sender_nickname = IF(VALUES(sender_nickname) <> '', VALUES(sender_nickname), sender_nickname),
+            is_super_fan = GREATEST(is_super_fan, VALUES(is_super_fan))
+        """,
+        (
+            day, streamer_id, sender_username, repeat_count, total_coins,
+            usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+            sender_nickname, is_super_fan,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO gift_daily_gift (
+            day, streamer_id, gift_name, diamond_count, gift_id,
+            events_count, gifts_sent, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            events_count = events_count + VALUES(events_count),
+            gifts_sent = gifts_sent + VALUES(gifts_sent),
+            total_coins = total_coins + VALUES(total_coins),
+            usd_net = usd_net + VALUES(usd_net),
+            eur_net = eur_net + VALUES(eur_net),
+            usd_gross = usd_gross + VALUES(usd_gross),
+            eur_gross = eur_gross + VALUES(eur_gross),
+            usd_net_low = usd_net_low + VALUES(usd_net_low),
+            usd_net_high = usd_net_high + VALUES(usd_net_high),
+            eur_net_low = eur_net_low + VALUES(eur_net_low),
+            eur_net_high = eur_net_high + VALUES(eur_net_high),
+            gift_id = GREATEST(gift_id, VALUES(gift_id))
+        """,
+        (
+            day, streamer_id, gift_name, diamond_count, gift_id,
+            repeat_count, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO gift_hourly (
+            hour_start, streamer_id, events_count, total_gifts_sent, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high
+        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            events_count = events_count + VALUES(events_count),
+            total_gifts_sent = total_gifts_sent + VALUES(total_gifts_sent),
+            total_coins = total_coins + VALUES(total_coins),
+            usd_net = usd_net + VALUES(usd_net),
+            eur_net = eur_net + VALUES(eur_net),
+            usd_gross = usd_gross + VALUES(usd_gross),
+            eur_gross = eur_gross + VALUES(eur_gross),
+            usd_net_low = usd_net_low + VALUES(usd_net_low),
+            usd_net_high = usd_net_high + VALUES(usd_net_high),
+            eur_net_low = eur_net_low + VALUES(eur_net_low),
+            eur_net_high = eur_net_high + VALUES(eur_net_high)
+        """,
+        (
+            hour_start, streamer_id, repeat_count, total_coins,
+            usd_net, eur_net, usd_gross, eur_gross,
+            usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+        ),
+    )
+    if session_id:
+        conn.execute(
+            """
+            INSERT INTO gift_session (
+                session_id, streamer_id, events_count, total_gifts_sent, total_coins,
+                usd_net, eur_net,
+                usd_net_low, usd_net_high, eur_net_low, eur_net_high
+            ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                events_count = events_count + VALUES(events_count),
+                total_gifts_sent = total_gifts_sent + VALUES(total_gifts_sent),
+                total_coins = total_coins + VALUES(total_coins),
+                usd_net = usd_net + VALUES(usd_net),
+                eur_net = eur_net + VALUES(eur_net),
+                usd_net_low = usd_net_low + VALUES(usd_net_low),
+                usd_net_high = usd_net_high + VALUES(usd_net_high),
+                eur_net_low = eur_net_low + VALUES(eur_net_low),
+                eur_net_high = eur_net_high + VALUES(eur_net_high)
+            """,
+            (
+                int(session_id), streamer_id, repeat_count, total_coins,
+                usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+            ),
+        )
+
+
 def record_gift_event(
     streamer_id: int,
     sender_username: str,
@@ -54,6 +213,11 @@ def record_gift_event(
     eur_gross = revenue["eur_gross"]
 
     ts = created_at or datetime.now().isoformat(timespec="seconds")
+    normalized_ts = str(ts).replace("T", " ")[:19]
+    if len(normalized_ts) < 19:
+        normalized_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rollup_day = normalized_ts[:10]
+    rollup_hour = f"{normalized_ts[:13]}:00:00"
 
     with get_db() as conn:
         if event_uid:
@@ -114,6 +278,29 @@ def record_gift_event(
                 source,
                 ts,
             ),
+        )
+        _update_gift_rollups(
+            conn,
+            streamer_id=int(streamer_id),
+            session_id=session_id,
+            day=rollup_day,
+            hour_start=rollup_hour,
+            sender_username=str(sender_username),
+            sender_nickname=str(sender_nickname or sender_username),
+            is_super_fan=int(bool(is_super_fan)),
+            gift_id=int(gift_id or 0),
+            gift_name=str(gift_name),
+            diamond_count=diamond_count,
+            repeat_count=repeat_count,
+            total_coins=total_coins,
+            usd_net=usd_net,
+            eur_net=eur_net,
+            usd_gross=usd_gross,
+            eur_gross=eur_gross,
+            usd_net_low=revenue["usd_net_low"],
+            usd_net_high=revenue["usd_net_high"],
+            eur_net_low=revenue["eur_net_low"],
+            eur_net_high=revenue["eur_net_high"],
         )
         conn.execute(
             "UPDATE streamers SET last_seen_at = ? WHERE id = ?",

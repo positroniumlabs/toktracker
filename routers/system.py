@@ -26,12 +26,14 @@ router = APIRouter()
 
 
 @router.get("/api/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
+@router.get("/api/v1/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
 def api_get_settings():
     init_db()
     return get_settings()
 
 
 @router.post("/api/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
+@router.post("/api/v1/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
 def api_update_settings(payload: SettingsUpdateRequest):
     init_db()
     updated = update_settings(payload.model_dump(exclude_none=True))
@@ -44,6 +46,7 @@ def api_update_settings(payload: SettingsUpdateRequest):
 
 
 @router.post("/api/demo/seed", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_SYSTEM_MANAGE))])
+@router.post("/api/v1/demo/seed", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_SYSTEM_MANAGE))])
 def api_seed_demo():
     init_db()
     seed_demo_data()
@@ -51,6 +54,7 @@ def api_seed_demo():
 
 
 @router.post("/api/demo/clear", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_SYSTEM_MANAGE))])
+@router.post("/api/v1/demo/clear", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_SYSTEM_MANAGE))])
 def api_clear_demo():
     init_db()
     removed = clear_demo_data()

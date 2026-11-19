@@ -37,6 +37,7 @@ EXEMPT_PATHS = frozenset({
     "/api/health",
     # Admin-Login (Browser + Telegram-Widget)
     "/api/auth/password",
+    "/api/auth/me",
     "/api/auth/logout",
     "/api/auth/telegram/request",
     "/api/auth/telegram/verify",

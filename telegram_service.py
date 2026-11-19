@@ -3458,8 +3458,9 @@ class TelegramBotService:
         base = (config.internal_api_url or "").strip().rstrip("/")
         if base:
             headers = {"Accept": "application/json"}
-            if config.api_key:
-                headers["X-API-Key"] = config.api_key
+            primary_api_key = config.primary_api_key
+            if primary_api_key:
+                headers["X-API-Key"] = primary_api_key
             try:
                 async with httpx.AsyncClient(timeout=6.0) as client:
                     res = await client.get(f"{base}/api/v1/live", headers=headers)

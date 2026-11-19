@@ -2,8 +2,13 @@
 TokTracker - Traffic-, Bot-Session- und API-Call-Analytics.
 """
 
-from datetime import datetime
-from typing import Any, Dict, Optional
+import atexit
+import logging
+import queue
+import threading
+import time
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import pymysql
@@ -17,6 +22,89 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
 
 from shared.db._base import _get_period_cutoff, get_db
 from shared.db.users import list_telegram_users
+
+logger = logging.getLogger("toktracker.web_analytics")
+
+# API-Call-Analytics werden gepuffert und gebündelt geschrieben. Bei hohem
+# API-Traffic (API-Only-Betrieb) würde ein INSERT pro Request die DB und den
+# Threadpool unnötig belasten.
+_API_CALL_QUEUE: "queue.Queue[Tuple[Any, ...]]" = queue.Queue(maxsize=20000)
+_API_CALL_BATCH_SIZE = 100
+_API_CALL_FLUSH_INTERVAL = 1.0
+_API_CALL_WRITER_LOCK = threading.Lock()
+_API_CALL_WRITER_STARTED = False
+_API_CALL_DROPPED = 0
+
+
+def _write_api_calls(rows: List[Tuple[Any, ...]]) -> None:
+    if not rows:
+        return
+    with get_db() as conn:
+        conn.executemany(
+            """
+            INSERT INTO api_calls (
+                endpoint, method, status_code, response_time_ms, client_ip, ip_hash,
+                user_agent, auth_type, api_key_name, is_external, query_params, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+
+def flush_api_calls() -> None:
+    """Schreibt gepufferte API-Calls sofort (z.B. beim Shutdown oder in Tests)."""
+    rows: List[Tuple[Any, ...]] = []
+    while True:
+        try:
+            rows.append(_API_CALL_QUEUE.get_nowait())
+        except queue.Empty:
+            break
+    if rows:
+        try:
+            _write_api_calls(rows)
+        except Exception as exc:  # pragma: no cover - DB-Ausfall darf Requests nicht stören
+            logger.warning("API-Call-Batch konnte nicht geschrieben werden: %s", exc)
+
+
+def _api_call_writer_loop() -> None:
+    batch: List[Tuple[Any, ...]] = []
+    last_flush = time.monotonic()
+    while True:
+        timeout = max(0.05, _API_CALL_FLUSH_INTERVAL - (time.monotonic() - last_flush))
+        try:
+            batch.append(_API_CALL_QUEUE.get(timeout=timeout))
+        except queue.Empty:
+            pass
+
+        if batch and (
+            len(batch) >= _API_CALL_BATCH_SIZE
+            or (time.monotonic() - last_flush) >= _API_CALL_FLUSH_INTERVAL
+        ):
+            try:
+                _write_api_calls(batch)
+            except Exception as exc:  # pragma: no cover - DB-Ausfall darf Requests nicht stören
+                logger.warning("API-Call-Batch konnte nicht geschrieben werden: %s", exc)
+            batch = []
+            last_flush = time.monotonic()
+
+
+def _ensure_api_call_writer() -> None:
+    global _API_CALL_WRITER_STARTED
+    if _API_CALL_WRITER_STARTED:
+        return
+    with _API_CALL_WRITER_LOCK:
+        if _API_CALL_WRITER_STARTED:
+            return
+        thread = threading.Thread(
+            target=_api_call_writer_loop,
+            name="api-call-writer",
+            daemon=True,
+        )
+        thread.start()
+        _API_CALL_WRITER_STARTED = True
+
+
+atexit.register(flush_api_calls)
 
 
 def record_page_view(
@@ -126,33 +214,44 @@ def record_api_call(
     query_params: str = "",
 ) -> None:
     """
-    Protokolliert einen API-Aufruf (insbesondere externe API-Aufrufe) für Audits und Performance-Analysen.
-    Arbeitet extrem schnell (< 1ms) und blockiert keine Requests.
+    Protokolliert einen API-Aufruf (insbesondere externe API-Aufrufe) für Audits
+    und Performance-Analysen. Der Aufruf landet in einem Puffer (< 1 ms); ein
+    Hintergrund-Writer schreibt die Einträge gebündelt in die DB.
     """
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    global _API_CALL_DROPPED
+    row = (
+        (endpoint or "")[:191],
+        (method or "GET").upper()[:16],
+        int(status_code),
+        round(float(response_time_ms), 2),
+        (client_ip or "")[:64],
+        (ip_hash or "")[:64],
+        (user_agent or "")[:500],
+        (auth_type or "none")[:32],
+        (api_key_name or "")[:64],
+        int(is_external),
+        (query_params or "")[:500],
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    _ensure_api_call_writer()
+    try:
+        _API_CALL_QUEUE.put_nowait(row)
+    except queue.Full:
+        _API_CALL_DROPPED += 1
+        if _API_CALL_DROPPED == 1 or _API_CALL_DROPPED % 1000 == 0:
+            logger.warning(
+                "API-Call-Puffer voll – %s Einträge verworfen", _API_CALL_DROPPED
+            )
+
+
+def cleanup_old_api_calls(days: int = 30) -> int:
+    """Löscht API-Call-Logs, die älter als ``days`` Tage sind (0 = aus)."""
+    if days <= 0:
+        return 0
+    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     with get_db() as conn:
-        conn.execute(
-            """
-            INSERT INTO api_calls (
-                endpoint, method, status_code, response_time_ms, client_ip, ip_hash,
-                user_agent, auth_type, api_key_name, is_external, query_params, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                (endpoint or "")[:191],
-                (method or "GET").upper()[:16],
-                int(status_code),
-                round(float(response_time_ms), 2),
-                (client_ip or "")[:64],
-                (ip_hash or "")[:64],
-                (user_agent or "")[:500],
-                (auth_type or "none")[:32],
-                (api_key_name or "")[:64],
-                int(is_external),
-                (query_params or "")[:500],
-                now_str,
-            ),
-        )
+        cur = conn.execute("DELETE FROM api_calls WHERE created_at < ?", (cutoff,))
+        return int(cur.rowcount or 0)
 
 
 def get_api_analytics_overview(

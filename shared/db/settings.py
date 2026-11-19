@@ -64,6 +64,9 @@ def get_settings(force_refresh: bool = False) -> Dict[str, Any]:
             "currency_primary": data.get("currency_primary", "EUR"),
             "poll_interval_seconds": int(float(data.get("poll_interval_seconds", 45))),
             "api_key": str(data.get("api_key", "")),
+            "api_keys": str(data.get("api_keys", "")),
+            "gift_rollups_ready": str(data.get("gift_rollups_ready", "0")).strip().lower()
+            in ("1", "true", "yes", "on"),
             "telegram_access_mode": mode,
             "public_banner_enabled": banner_enabled_raw in ("1", "true", "yes", "on"),
             "public_banner_title": str(data.get("public_banner_title", DEFAULT_SETTINGS["public_banner_title"])),

@@ -213,6 +213,7 @@ services:
     volumes:
       - mariadb_data:/var/lib/mysql
       - ./docker/mariadb-init:/docker-entrypoint-initdb.d:ro
+      - ./docker/mariadb-conf.d/performance.cnf:/etc/mysql/conf.d/zz-performance.cnf:ro
     ports:
       - "127.0.0.1:3306:3306"
     networks:
@@ -237,6 +238,7 @@ services:
       - certs:/etc/nginx/certs:ro
       - vhost:/etc/nginx/vhost.d
       - html:/usr/share/nginx/html
+      - ./nginx/gzip.conf:/etc/nginx/conf.d/zz-gzip.conf:ro
       - /var/run/docker.sock:/tmp/docker.sock:ro
     networks:
       - toktracker_net

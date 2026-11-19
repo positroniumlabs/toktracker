@@ -74,6 +74,7 @@ def _fetch_battle_export_rows(
 
 
 @router.get("/api/export/gifts.csv", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_EXPORT_DOWNLOAD))])
+@router.get("/api/v1/export/gifts.csv", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_EXPORT_DOWNLOAD))])
 async def api_export_gifts_csv(
     streamer_id: Optional[int] = Query(None),
     group_id: Optional[int] = Query(None, description="Optionale Streamer-Gruppe als Scope"),
@@ -135,6 +136,7 @@ async def api_export_gifts_csv(
 
 
 @router.get("/api/export/battles.csv", tags=["TikTok Battles"], dependencies=[Depends(require_permission(PERM_EXPORT_DOWNLOAD))])
+@router.get("/api/v1/export/battles.csv", tags=["TikTok Battles"], dependencies=[Depends(require_permission(PERM_EXPORT_DOWNLOAD))])
 async def api_export_battles_csv(
     streamer_id: Optional[int] = Query(None),
     group_id: Optional[int] = Query(None, description="Optionale Streamer-Gruppe als Scope"),

@@ -104,14 +104,23 @@ Alle Variablen liegen in `.env` (siehe [`.env.example`](./.env.example)). Die wi
 | Variable | Zweck |
 | :--- | :--- |
 | `SESSION_SECRET` | Signatur der Admin-Sessions (min. 32 Zeichen, Pflicht in Produktion) |
-| `TIKTOK_API_KEY` | API-Key für externe Skripte (`X-API-Key`-Header) |
+| `TIKTOK_API_KEY` | Einzelner API-Key (Legacy) für externe Skripte (`X-API-Key`-Header) |
+| `TIKTOK_API_KEYS` | Mehrere benannte API-Keys (`name:key,name2:key2`), hat Vorrang vor `TIKTOK_API_KEY` (siehe [docs/api-keys.md](./docs/api-keys.md)) |
 | `ADMIN_PASSWORD` | Optionaler Notfall-Login, falls Telegram nicht erreichbar ist |
 | `MYSQL_*` | Verbindung zur MariaDB/MySQL-Datenbank (einzige Engine) |
 | `REDIS_URL` | Aktiviert Bus, Leases und verteilte Rate-Limits |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_ALLOWED_USERS` | Bot und Whitelist |
 | `SESSION_COOKIE_SECURE` | `auto` (nur HTTPS), `1` oder `0` |
 | `ENABLE_API_DOCS` | `/docs`, `/redoc`, `/openapi.json` freischalten (Default: `0`) |
+| `API_ANALYTICS_ENABLED` | API-Call-Logging in `api_calls` (Default: `1`). Ausschalten für maximale API-Performance |
+| `API_ANALYTICS_SAMPLE_RATE` | Stichprobe für API-Call-Logging zwischen `0.0` und `1.0` (Default: `1.0` = 100 %) |
+| `API_CALLS_RETENTION_DAYS` | Aufbewahrung der API-Call-Logs in Tagen (Default: `30`, `0` = unbegrenzt) |
+| `CHAT_RETENTION_DAYS` | Aufbewahrung der Chat-Nachrichten in Tagen (Default: `7`, `0` = unbegrenzt) |
+| `ANALYTICS_SWR_ENABLED` | Stale-While-Revalidate für Analytics (Default: `1`) |
+| `ANALYTICS_STALE_TTL_SECONDS` | Max. Alter, das ein abgelaufener Analytics-Cachewert noch sofort ausgeliefert wird (Default: `300`) |
+| `ANALYTICS_REDIS_CACHE_ENABLED` | Analytics-Ergebnisse zusätzlich in Redis teilen (Default: `1`, nur mit `REDIS_URL`) |
 | `ACCESS_GATE` | `whitelist` (Default): nur per Telegram freigeschaltete Nutzer/API-Key kommen an die App, alle anderen landen auf `/login`. `off` = öffentlicher Betrieb |
+| `API_ONLY` | `1`: nur API-Routen; Weboberfläche und statische Assets werden nicht ausgeliefert (404). Default: `0` (siehe [docs/api-only.md](./docs/api-only.md)) |
 | `LANDING_PAGE_ENABLED` | `1` (Default): `/` zeigt die öffentliche Infoseite. `0`: `/` zeigt wieder das öffentliche Live-Panel (und unterliegt dem Gate) |
 | `APP_BASE_PATH` | Optionaler URL-Prefix, z.B. `/track` für `https://domain/track`. Leer = Root-Betrieb. Setzt einen passenden Proxy mit `X-Forwarded-Prefix` voraus |
 | `APP_TIMEZONE` | IANA-Zeitzone für alle Zeitstempel (DB, Dashboard, Reports). Default: `Europe/Berlin`. Wird beim Start per `TZ`/`tzset()` gesetzt |

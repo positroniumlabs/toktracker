@@ -34,6 +34,15 @@ class TrackActionRequest(BaseModel):
     auto_reconnect: bool = Field(True, description="Ob der Worker bei Offline-Status weiter pollen soll")
 
 
+class StreamerAlertCreateRequest(BaseModel):
+    streamer_id: Optional[int] = Field(None, description="Interne Streamer-ID (alternativ username angeben)")
+    username: Optional[str] = Field(None, description="TikTok @username des Streamers")
+    chat_id: int = Field(..., description="Telegram-Chat-ID (Gruppe oder Privatchat)")
+    chat_title: str = Field("", description="Anzeigename des Chats")
+    created_by_telegram_id: Optional[int] = Field(None, description="Telegram-ID des Erstellers")
+    created_by_username: str = Field("", description="Telegram-Username des Erstellers")
+
+
 class GiftCreateRequest(BaseModel):
     streamer_id: Optional[int] = Field(None, description="Interne Streamer-ID (alternativ username angeben)")
     username: Optional[str] = Field(None, description="TikTok @username des Streamers")
@@ -51,7 +60,14 @@ class SettingsUpdateRequest(BaseModel):
     usd_to_eur_rate: Optional[float] = Field(None, gt=0, description="Wechselkurs USD zu EUR")
     currency_primary: Optional[str] = Field(None, description="'EUR' oder 'USD'")
     poll_interval_seconds: Optional[int] = Field(None, ge=15, description="Polling-Intervall in Sekunden für Offline-Streamer")
-    api_key: Optional[str] = Field(None, description="Optionaler API-Key für externe Bot-Zugriffe (leer = deaktiviert)")
+    api_key: Optional[str] = Field(
+        None,
+        description="Optionaler Einzel-API-Key (Legacy) für externe Bot-Zugriffe (leer = deaktiviert)",
+    )
+    api_keys: Optional[str] = Field(
+        None,
+        description="Mehrere benannte API-Keys als 'name:key,name2:key2' (hat Vorrang vor api_key)",
+    )
     telegram_access_mode: Optional[str] = Field(
         None,
         description="Telegram-Bot Zugriffsmodus: 'whitelist' (nur freigeschaltete Personen) oder 'public' (alle Nutzer)",

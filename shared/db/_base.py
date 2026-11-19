@@ -29,7 +29,9 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "usd_to_eur_rate": "0.92",         # Wechselkurs USD -> EUR
     "currency_primary": "EUR",         # Primäre Anzeige-Währung (EUR oder USD)
     "poll_interval_seconds": "45",     # Intervall für Auto-Live-Check wenn Streamer offline ist
-    "api_key": "",                     # Optionaler API-Key für externe Bot-Abfragen
+    "api_key": "",                     # Optionaler Einzel-API-Key (Legacy) für externe Bot-Abfragen
+    "api_keys": "",                    # Mehrere benannte API-Keys: "name:key,name2:key2"
+    "gift_rollups_ready": "0",         # 1 = Analytics liest die voraggregierten gift_*-Tabellen
     "telegram_access_mode": config.telegram_access_mode if config.telegram_access_mode in ("whitelist", "public") else "whitelist",
     "public_banner_enabled": "1",      # 1 = Aktiv, 0 = Deaktiviert
     "public_banner_title": "Exklusive Whitelist-Features & Chat-Intelligence",

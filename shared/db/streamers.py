@@ -17,6 +17,8 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
 
 from shared.db._base import _get_period_cutoff, get_db
 from shared.db.gifts import record_gift_event
+from shared.db.rollups import rebuild_gift_rollups
+from shared.db.settings import get_settings
 
 
 def get_streamer_by_id_or_username(identifier: str | int) -> Optional[Dict[str, Any]]:
@@ -313,6 +315,14 @@ def end_stream_session(streamer_id: int, session_id: Optional[int] = None) -> No
 
 def delete_streamer(streamer_id: int) -> bool:
     with get_db() as conn:
+        for table in (
+            "gift_daily",
+            "gift_daily_sender",
+            "gift_daily_gift",
+            "gift_hourly",
+            "gift_session",
+        ):
+            conn.execute(f"DELETE FROM {table} WHERE streamer_id = ?", (streamer_id,))
         cur = conn.execute("DELETE FROM streamers WHERE id = ?", (streamer_id,))
         return cur.rowcount > 0
 
@@ -359,7 +369,10 @@ def seed_demo_data() -> None:
 def clear_demo_data() -> int:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM gift_events WHERE source = 'demo'")
-        return cur.rowcount
+        removed = int(cur.rowcount or 0)
+    if removed and get_settings().get("gift_rollups_ready"):
+        rebuild_gift_rollups(activate=False)
+    return removed
 
 
 def get_stream_sessions(

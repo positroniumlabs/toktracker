@@ -2,6 +2,9 @@
 TokTracker - Dashboard-, Streamer- und Gesamtanalytics (mit Kurzzeit-Cache).
 """
 
+import copy
+import json
+import logging
 import threading
 import time
 from datetime import datetime, timedelta
@@ -17,6 +20,8 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     PYMYSQL_AVAILABLE = False
 
 
+from shared.bus import get_bus
+from shared.config import config
 from shared.db._base import _get_period_cutoff, get_db
 from shared.db.groups import get_group_streamer_ids, get_streamer_group
 from shared.db.settings import get_settings
@@ -35,6 +40,24 @@ _OVERVIEW_CACHE_TTL = 6.0  # verhindert Doppel-Berechnungen bei raschen/parallel
 _chart_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _chart_cache_lock = threading.Lock()
 _CHART_CACHE_TTL = {"today": 30.0, "24h": 30.0, "7d": 120.0, "30d": 300.0, "all": 600.0}
+
+# Ergebnis-Cache für die teure Analytics-Aggregation. Ein Kaltlauf dauert bei
+# ~300k Gift-Events 20-40 s; das Dashboard pollt aber alle 30 s. Ohne Cache
+# läuft die Aggregation praktisch dauerhaft. Kurze TTLs halten die Daten
+# aktuell genug, ohne die DB unter Dauerlast zu setzen.
+logger = logging.getLogger("toktracker.analytics")
+
+_analytics_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_analytics_cache_lock = threading.Lock()
+_analytics_refreshing: set = set()
+_REDIS_ANALYTICS_PREFIX = "tt:cache:analytics:v1:"
+_ANALYTICS_CACHE_TTL = {
+    "today": 15.0,
+    "24h": 15.0,
+    "7d": 60.0,
+    "30d": 120.0,
+    "all": 120.0,
+}
 
 
 def _scope_streamer_ids(
@@ -64,11 +87,92 @@ def _scope_sql(column: str, streamer_ids: Optional[List[int]]) -> Tuple[str, Lis
     return f"{column} IN ({placeholders})", list(streamer_ids)
 
 
+def _cutoff_clause(column: str, cutoff: Optional[str]) -> Tuple[str, List[Any]]:
+    """Optionaler Zeitfilter als dynamisches SQL (statt `? IS NULL OR ...`)."""
+    if cutoff:
+        return f" AND {column} >= ?", [cutoff]
+    return "", []
+
+
 def invalidate_overview_cache() -> None:
     with _overview_cache_lock:
         _overview_cache.clear()
     with _chart_cache_lock:
         _chart_cache.clear()
+    with _analytics_cache_lock:
+        _analytics_cache.clear()
+
+
+def _rollups_ready() -> bool:
+    """True, wenn die Gift-Rollups befüllt und für Analytics freigeschaltet sind."""
+    try:
+        return bool(get_settings().get("gift_rollups_ready"))
+    except Exception:
+        return False
+
+
+def _redis_analytics_get(cache_key: str) -> Optional[Dict[str, Any]]:
+    """Liest ein Analytics-Ergebnis aus Redis (gemeinsam für alle Worker)."""
+    if not (config.has_redis and config.analytics_redis_cache_enabled):
+        return None
+    try:
+        raw = get_bus().get_kv_sync(_REDIS_ANALYTICS_PREFIX + cache_key)
+        if not raw:
+            return None
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else None
+    except Exception as exc:  # pragma: no cover - Redis-Ausfall darf Analytics nicht blockieren
+        logger.debug("Redis-Analytics-Cache lesen fehlgeschlagen: %s", exc)
+        return None
+
+
+def _redis_analytics_set(cache_key: str, value: Dict[str, Any], ttl: int) -> None:
+    """Schreibt ein Analytics-Ergebnis in Redis (gemeinsam für alle Worker)."""
+    if not (config.has_redis and config.analytics_redis_cache_enabled):
+        return
+    try:
+        get_bus().set_kv_sync(
+            _REDIS_ANALYTICS_PREFIX + cache_key,
+            json.dumps(value, separators=(",", ":")),
+            ttl=max(1, int(ttl)),
+        )
+    except Exception as exc:  # pragma: no cover - Redis-Ausfall darf Analytics nicht blockieren
+        logger.debug("Redis-Analytics-Cache schreiben fehlgeschlagen: %s", exc)
+
+
+def _schedule_analytics_refresh(
+    cache_key: str,
+    streamer_id: Optional[int],
+    period: str,
+    group_id: Optional[int],
+) -> None:
+    """Berechnet einen abgelaufenen Cache-Eintrag im Hintergrund neu (SWR)."""
+    if not config.analytics_swr_enabled:
+        return
+    with _analytics_cache_lock:
+        if cache_key in _analytics_refreshing:
+            return
+        _analytics_refreshing.add(cache_key)
+
+    def worker() -> None:
+        try:
+            get_analytics_data(
+                streamer_id=streamer_id,
+                period=period,
+                group_id=group_id,
+                force_refresh=True,
+            )
+        except Exception:
+            pass
+        finally:
+            with _analytics_cache_lock:
+                _analytics_refreshing.discard(cache_key)
+
+    threading.Thread(
+        target=worker,
+        name=f"analytics-refresh-{cache_key}",
+        daemon=True,
+    ).start()
 
 
 def get_dashboard_overview(
@@ -338,9 +442,10 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
             return None
 
         s_dict = dict(streamer)
+        cutoff_sql, cutoff_params = _cutoff_clause("created_at", cutoff)
 
         gift_breakdown = conn.execute(
-            """
+            f"""
             SELECT
                 MAX(gift_id) AS gift_id,
                 gift_name,
@@ -357,11 +462,11 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
                 COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
                 COUNT(id) AS events_count
             FROM gift_events
-            WHERE streamer_id = ? AND (? IS NULL OR created_at >= ?)
+            WHERE streamer_id = ?{cutoff_sql}
             GROUP BY gift_name, diamond_count
             ORDER BY total_coins DESC
             """,
-            (streamer_id, cutoff, cutoff),
+            (streamer_id, *cutoff_params),
         ).fetchall()
 
         gifts_list = []
@@ -381,7 +486,7 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
             gifts_list.append(gd)
 
         top_gifters_rows = conn.execute(
-            """
+            f"""
             SELECT
                 sender_username,
                 MAX(sender_nickname) AS sender_nickname,
@@ -396,12 +501,12 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
                 COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
                 COUNT(id) AS transactions
             FROM gift_events
-            WHERE streamer_id = ? AND (? IS NULL OR created_at >= ?)
+            WHERE streamer_id = ?{cutoff_sql}
             GROUP BY sender_username
             ORDER BY total_coins DESC
             LIMIT 15
             """,
-            (streamer_id, cutoff, cutoff),
+            (streamer_id, *cutoff_params),
         ).fetchall()
 
         top_gifters = []
@@ -449,14 +554,14 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
             sessions.append(sd)
 
         recent_rows = conn.execute(
-            """
+            f"""
             SELECT *
             FROM gift_events
-            WHERE streamer_id = ? AND (? IS NULL OR created_at >= ?)
+            WHERE streamer_id = ?{cutoff_sql}
             ORDER BY created_at DESC, id DESC
             LIMIT 50
             """,
-            (streamer_id, cutoff, cutoff),
+            (streamer_id, *cutoff_params),
         ).fetchall()
 
         recent_events = []
@@ -497,6 +602,7 @@ def get_analytics_data(
     streamer_id: Optional[int] = None,
     period: str = "all",
     group_id: Optional[int] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """
     Liefert detaillierte Analytics und aggregierte Kennzahlen für Charts:
@@ -510,7 +616,40 @@ def get_analytics_data(
     - Streamer-Vergleich (Ranking & Einnahmenverteilung)
     - Stream-Sessions Historie mit berechneter Dauer und Hourly Run-Rate (Coins/h)
     """
+    cache_key = (
+        f"s{int(streamer_id) if streamer_id else 0}:"
+        f"{period}:"
+        f"g{int(group_id) if group_id else 0}"
+    )
+    cache_ttl = _ANALYTICS_CACHE_TTL.get(period, 60.0)
+    if not force_refresh:
+        stale_value: Optional[Dict[str, Any]] = None
+        with _analytics_cache_lock:
+            cached = _analytics_cache.get(cache_key)
+            if cached:
+                age = time.monotonic() - cached[0]
+                if age < cache_ttl:
+                    return copy.deepcopy(cached[1])
+                if (
+                    config.analytics_swr_enabled
+                    and age < config.analytics_stale_ttl_seconds
+                ):
+                    stale_value = copy.deepcopy(cached[1])
+        if stale_value is not None:
+            _schedule_analytics_refresh(cache_key, streamer_id, period, group_id)
+            return stale_value
+
+        redis_value = _redis_analytics_get(cache_key)
+        if redis_value is not None:
+            with _analytics_cache_lock:
+                _analytics_cache[cache_key] = (
+                    time.monotonic(),
+                    copy.deepcopy(redis_value),
+                )
+            return redis_value
+
     cutoff = _get_period_cutoff(period)
+    cutoff_sql, cutoff_params = _cutoff_clause("created_at", cutoff)
 
     with get_db() as conn:
         # 1. Streamer-Details, falls ein spezifischer Streamer gewählt wurde
@@ -528,8 +667,64 @@ def get_analytics_data(
         gift_scope, gift_scope_params = _scope_sql("streamer_id", scope_ids)
         session_scope, session_scope_params = _scope_sql("ss.streamer_id", scope_ids)
 
+        # Rollups werden für die teuren Zeiträume genutzt; today/24h laufen
+        # weiterhin über die Rohdaten (kleiner Zeitraum, exakte Stunden).
+        use_rollups = _rollups_ready() and period in ("7d", "30d", "all")
+        day_cutoff = cutoff[:10] if cutoff else None
+        rollup_where = gift_scope
+        rollup_params = list(gift_scope_params)
+        if day_cutoff:
+            rollup_where += " AND day >= ?"
+            rollup_params.append(day_cutoff)
+        hourly_where = gift_scope
+        hourly_params = list(gift_scope_params)
+        if cutoff:
+            hourly_where += " AND hour_start >= ?"
+            hourly_params.append(cutoff)
+
         # 2. Aggregierte Gesamt-Metriken im gewählten Zeitraum & Scope
-        agg_row = conn.execute(
+        if use_rollups:
+            agg_row = conn.execute(
+                f"""
+                SELECT
+                    COALESCE(SUM(total_coins), 0) AS total_coins,
+                    COALESCE(SUM(total_gifts_sent), 0) AS total_gifts_sent,
+                    COALESCE(SUM(events_count), 0) AS gift_events_count,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(usd_gross), 0) AS usd_gross_sum,
+                    COALESCE(SUM(eur_gross), 0) AS eur_gross_sum,
+                    COALESCE(SUM(usd_net_low), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(usd_net_high), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(eur_net_low), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(eur_net_high), 0) AS eur_net_high_sum
+                FROM gift_hourly
+                WHERE {hourly_where}
+                """,
+                tuple(hourly_params),
+            ).fetchone()
+            agg_row = dict(agg_row)
+            unique_gifters_value: Optional[int] = None
+            if scope_ids is None:
+                stats_row = conn.execute(
+                    "SELECT unique_gifters FROM gift_period_stats WHERE period = ?",
+                    (period,),
+                ).fetchone()
+                if stats_row is not None:
+                    unique_gifters_value = int(stats_row["unique_gifters"] or 0)
+            if unique_gifters_value is None:
+                gifters_row = conn.execute(
+                    f"""
+                    SELECT COUNT(DISTINCT sender_username) AS unique_gifters
+                    FROM gift_daily_sender
+                    WHERE {rollup_where}
+                    """,
+                    tuple(rollup_params),
+                ).fetchone()
+                unique_gifters_value = int(gifters_row["unique_gifters"] or 0)
+            agg_row["unique_gifters"] = unique_gifters_value
+        else:
+            agg_row = conn.execute(
             f"""
             SELECT
                 COALESCE(SUM(total_coins), 0) AS total_coins,
@@ -570,31 +765,98 @@ def get_analytics_data(
         avg_eur_per_gifter = round(eur_net / unique_gifters, 2) if unique_gifters > 0 else 0.0
 
         # 3. Top Spender & Supporter-Ranking sowie Whale-Konzentration
-        top_gifters_rows = conn.execute(
-            f"""
-            SELECT
-                sender_username,
-                SUM(total_coins) AS total_coins,
-                SUM(repeat_count) AS gifts_sent,
-                COALESCE(SUM(usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(eur_net), 0) AS eur_net_sum,
-                COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
-                COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
-                COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
-                COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
-                COUNT(id) AS transactions
-            FROM gift_events
-            WHERE {gift_scope}
-              AND (? IS NULL OR created_at >= ?)
-            GROUP BY sender_username
-            ORDER BY total_coins DESC
-            LIMIT 25
-            """,
-            tuple(gift_scope_params) + (cutoff, cutoff),
-        ).fetchall()
+        if use_rollups:
+            top_gifters_rows = []
+            if scope_ids is None:
+                top_gifters_rows = conn.execute(
+                    """
+                    SELECT
+                        sender_username,
+                        events_count AS transactions,
+                        gifts_sent,
+                        total_coins,
+                        usd_net AS usd_net_sum,
+                        eur_net AS eur_net_sum,
+                        usd_net_low AS usd_net_low_sum,
+                        usd_net_high AS usd_net_high_sum,
+                        eur_net_low AS eur_net_low_sum,
+                        eur_net_high AS eur_net_high_sum,
+                        sender_nickname,
+                        is_super_fan
+                    FROM gift_sender_top
+                    WHERE period = ?
+                    ORDER BY total_coins DESC
+                    LIMIT 25
+                    """,
+                    (period,),
+                ).fetchall()
+            if not top_gifters_rows:
+                top_gifters_rows = conn.execute(
+                    f"""
+                    SELECT
+                        sender_username,
+                        SUM(total_coins) AS total_coins,
+                        SUM(gifts_sent) AS gifts_sent,
+                        COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                        COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                        COALESCE(SUM(usd_net_low), 0) AS usd_net_low_sum,
+                        COALESCE(SUM(usd_net_high), 0) AS usd_net_high_sum,
+                        COALESCE(SUM(eur_net_low), 0) AS eur_net_low_sum,
+                        COALESCE(SUM(eur_net_high), 0) AS eur_net_high_sum,
+                        SUM(events_count) AS transactions
+                    FROM gift_daily_sender
+                    WHERE {rollup_where}
+                    GROUP BY sender_username
+                    ORDER BY total_coins DESC
+                    LIMIT 25
+                    """,
+                    tuple(rollup_params),
+                ).fetchall()
+                names = [str(r["sender_username"]) for r in top_gifters_rows]
+                if names:
+                    placeholders = ",".join("?" for _ in names)
+                    detail_rows = conn.execute(
+                        f"""
+                        SELECT sender_username,
+                               MAX(sender_nickname) AS sender_nickname,
+                               MAX(is_super_fan) AS is_super_fan
+                        FROM gift_daily_sender
+                        WHERE sender_username IN ({placeholders}) AND {rollup_where}
+                        GROUP BY sender_username
+                        """,
+                        tuple(names) + tuple(rollup_params),
+                    ).fetchall()
+                    details = {str(d["sender_username"]): dict(d) for d in detail_rows}
+                    top_gifters_rows = [
+                        {**dict(r), **details.get(str(r["sender_username"]), {})}
+                        for r in top_gifters_rows
+                    ]
+        else:
+            top_gifters_rows = conn.execute(
+                f"""
+                SELECT
+                    sender_username,
+                    SUM(total_coins) AS total_coins,
+                    SUM(repeat_count) AS gifts_sent,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
+                    COUNT(id) AS transactions
+                FROM gift_events
+                WHERE {gift_scope}
+                  AND (? IS NULL OR created_at >= ?)
+                GROUP BY sender_username
+                ORDER BY total_coins DESC
+                LIMIT 25
+                """,
+                tuple(gift_scope_params) + (cutoff, cutoff),
+            ).fetchall()
 
         top_gifter_details: Dict[str, Dict[str, Any]] = {}
-        if top_gifters_rows:
+        if not use_rollups and top_gifters_rows:
             names = [str(r["sender_username"]) for r in top_gifters_rows]
             placeholders = ",".join("?" for _ in names)
             detail_rows = conn.execute(
@@ -645,30 +907,55 @@ def get_analytics_data(
         whale_share_top5 = round((top5_coins / total_coins * 100), 1) if total_coins > 0 else 0.0
 
         # 4. Top Geschenke-Aufschlüsselung
-        top_gifts_rows = conn.execute(
-            f"""
-            SELECT
-                MAX(gift_id) AS gift_id,
-                gift_name,
-                diamond_count,
-                SUM(repeat_count) AS total_quantity,
-                SUM(total_coins) AS total_coins,
-                COALESCE(SUM(usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(eur_net), 0) AS eur_net_sum,
-                COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
-                COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
-                COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
-                COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
-                COUNT(id) AS events_count
-            FROM gift_events
-            WHERE {gift_scope}
-              AND (? IS NULL OR created_at >= ?)
-            GROUP BY gift_name, diamond_count
-            ORDER BY total_coins DESC
-            LIMIT 20
-            """,
-            tuple(gift_scope_params) + (cutoff, cutoff),
-        ).fetchall()
+        if use_rollups:
+            top_gifts_rows = conn.execute(
+                f"""
+                SELECT
+                    MAX(gift_id) AS gift_id,
+                    gift_name,
+                    diamond_count,
+                    SUM(gifts_sent) AS total_quantity,
+                    SUM(total_coins) AS total_coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(usd_net_low), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(usd_net_high), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(eur_net_low), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(eur_net_high), 0) AS eur_net_high_sum,
+                    SUM(events_count) AS events_count
+                FROM gift_daily_gift
+                WHERE {rollup_where}
+                GROUP BY gift_name, diamond_count
+                ORDER BY total_coins DESC
+                LIMIT 20
+                """,
+                tuple(rollup_params),
+            ).fetchall()
+        else:
+            top_gifts_rows = conn.execute(
+                f"""
+                SELECT
+                    MAX(gift_id) AS gift_id,
+                    gift_name,
+                    diamond_count,
+                    SUM(repeat_count) AS total_quantity,
+                    SUM(total_coins) AS total_coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
+                    COUNT(id) AS events_count
+                FROM gift_events
+                WHERE {gift_scope}
+                  AND (? IS NULL OR created_at >= ?)
+                GROUP BY gift_name, diamond_count
+                ORDER BY total_coins DESC
+                LIMIT 20
+                """,
+                tuple(gift_scope_params) + (cutoff, cutoff),
+            ).fetchall()
 
         top_gifts = []
         for g in top_gifts_rows:
@@ -689,22 +976,39 @@ def get_analytics_data(
             })
 
         # 5. Tageszeit-Aktivitätsmuster (00:00 - 23:00 Uhr)
-        tod_rows = conn.execute(
-            f"""
-            SELECT
-                CAST(SUBSTR(created_at, 12, 2) AS INTEGER) AS hour_of_day,
-                SUM(total_coins) AS coins,
-                COALESCE(SUM(usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(eur_net), 0) AS eur_net_sum,
-                COUNT(id) AS events_count
-            FROM gift_events
-            WHERE {gift_scope}
-              AND (? IS NULL OR created_at >= ?)
-            GROUP BY CAST(SUBSTR(created_at, 12, 2) AS INTEGER)
-            ORDER BY hour_of_day ASC
-            """,
-            tuple(gift_scope_params) + (cutoff, cutoff),
-        ).fetchall()
+        if use_rollups:
+            tod_rows = conn.execute(
+                f"""
+                SELECT
+                    HOUR(hour_start) AS hour_of_day,
+                    SUM(total_coins) AS coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    SUM(events_count) AS events_count
+                FROM gift_hourly
+                WHERE {hourly_where}
+                GROUP BY HOUR(hour_start)
+                ORDER BY hour_of_day ASC
+                """,
+                tuple(hourly_params),
+            ).fetchall()
+        else:
+            tod_rows = conn.execute(
+                f"""
+                SELECT
+                    CAST(SUBSTR(created_at, 12, 2) AS INTEGER) AS hour_of_day,
+                    SUM(total_coins) AS coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COUNT(id) AS events_count
+                FROM gift_events
+                WHERE {gift_scope}
+                  AND (? IS NULL OR created_at >= ?)
+                GROUP BY CAST(SUBSTR(created_at, 12, 2) AS INTEGER)
+                ORDER BY hour_of_day ASC
+                """,
+                tuple(gift_scope_params) + (cutoff, cutoff),
+            ).fetchall()
 
         tod_map = {
             int(r["hour_of_day"]): (
@@ -730,34 +1034,76 @@ def get_analytics_data(
         # 6. Chronologischer Einnahmen-Verlauf (Timeline)
         is_hourly = period in ("24h", "today")
         substr_len = 13 if is_hourly else 10
+        bucket_expr = (
+            f"SUBSTR(created_at, 1, {substr_len})" if is_hourly else "DATE(created_at)"
+        )
 
-        timeline_rows = conn.execute(
-            f"""
-            SELECT
-                SUBSTR(created_at, 1, {substr_len}) AS bucket,
-                COALESCE(SUM(total_coins), 0) AS coins,
-                COALESCE(SUM(usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(eur_net), 0) AS eur_net_sum,
-                COALESCE(SUM(usd_gross), 0) AS usd_gross_sum,
-                COALESCE(SUM(eur_gross), 0) AS eur_gross_sum,
-                COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
-                COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
-                COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
-                COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
-                COUNT(id) AS events_count,
-                COUNT(DISTINCT sender_username) AS unique_gifters
-            FROM gift_events
-            WHERE {gift_scope}
-              AND (? IS NULL OR created_at >= ?)
-            GROUP BY SUBSTR(created_at, 1, {substr_len})
-            ORDER BY bucket ASC
-            """,
-            tuple(gift_scope_params) + (cutoff, cutoff),
-        ).fetchall()
+        if use_rollups:
+            timeline_rows = conn.execute(
+                f"""
+                SELECT
+                    DATE(hour_start) AS bucket,
+                    COALESCE(SUM(total_coins), 0) AS coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(usd_gross), 0) AS usd_gross_sum,
+                    COALESCE(SUM(eur_gross), 0) AS eur_gross_sum,
+                    COALESCE(SUM(usd_net_low), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(usd_net_high), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(eur_net_low), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(eur_net_high), 0) AS eur_net_high_sum,
+                    SUM(events_count) AS events_count
+                FROM gift_hourly
+                WHERE {hourly_where}
+                GROUP BY DATE(hour_start)
+                ORDER BY bucket ASC
+                """,
+                tuple(hourly_params),
+            ).fetchall()
+            bucket_gifters = {
+                str(r["bucket"]): int(r["unique_gifters"] or 0)
+                for r in conn.execute(
+                    f"""
+                    SELECT day AS bucket, COUNT(DISTINCT sender_username) AS unique_gifters
+                    FROM gift_daily_sender
+                    WHERE {rollup_where}
+                    GROUP BY day
+                    """,
+                    tuple(rollup_params),
+                ).fetchall()
+            }
+            timeline_rows = [
+                {**dict(r), "unique_gifters": bucket_gifters.get(str(r["bucket"]), 0)}
+                for r in timeline_rows
+            ]
+        else:
+            timeline_rows = conn.execute(
+                f"""
+                SELECT
+                    {bucket_expr} AS bucket,
+                    COALESCE(SUM(total_coins), 0) AS coins,
+                    COALESCE(SUM(usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(usd_gross), 0) AS usd_gross_sum,
+                    COALESCE(SUM(eur_gross), 0) AS eur_gross_sum,
+                    COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0) AS eur_net_high_sum,
+                    COUNT(id) AS events_count,
+                    COUNT(DISTINCT sender_username) AS unique_gifters
+                FROM gift_events
+                WHERE {gift_scope}
+                  AND (? IS NULL OR created_at >= ?)
+                GROUP BY {bucket_expr}
+                ORDER BY bucket ASC
+                """,
+                tuple(gift_scope_params) + (cutoff, cutoff),
+            ).fetchall()
 
         timeline = []
         for tr in timeline_rows:
-            b = tr["bucket"]
+            b = str(tr["bucket"])
             c = int(tr["coins"] or 0)
             u_net = round(float(tr["usd_net_sum"] or 0.0), 2)
             e_net = round(float(tr["eur_net_sum"] or 0.0), 2)
@@ -789,38 +1135,117 @@ def get_analytics_data(
                 "avg_eur_per_gifter": avg_eur,
             })
 
-        # 7. Streamer Ranking & Vergleich
+        # 7. Streamer Ranking & Vergleich: gift_events zuerst pro Streamer
+        # aggregieren (ein Scan) und erst danach auf die schlanke
+        # streamers-Tabelle joinen. Der frühere LEFT JOIN + GROUP BY s.id war
+        # mit ~1 s der teuerste Einzelquery.
         ranking_scope, ranking_scope_params = _scope_sql("s.id", scope_ids)
-        streamer_ranking_rows = conn.execute(
-            f"""
-            SELECT
-                s.id,
-                s.username,
-                s.display_name,
-                s.avatar_url,
-                s.follower_count,
-                s.current_viewers,
-                s.is_live,
-                s.is_tracking,
-                COALESCE(SUM(g.total_coins), 0) AS total_coins,
-                COUNT(g.id) AS gift_events_count,
-                COALESCE(SUM(g.repeat_count), 0) AS total_gifts_sent,
-                COUNT(DISTINCT g.sender_username) AS unique_gifters,
-                COALESCE(SUM(g.usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(g.eur_net), 0) AS eur_net_sum,
-                COALESCE(SUM(COALESCE(g.usd_net_low, g.usd_net)), 0) AS usd_net_low_sum,
-                COALESCE(SUM(COALESCE(g.usd_net_high, g.usd_net)), 0) AS usd_net_high_sum,
-                COALESCE(SUM(COALESCE(g.eur_net_low, g.eur_net)), 0) AS eur_net_low_sum,
-                COALESCE(SUM(COALESCE(g.eur_net_high, g.eur_net)), 0) AS eur_net_high_sum
-            FROM streamers s
-            LEFT JOIN gift_events g
-                ON g.streamer_id = s.id AND (? IS NULL OR g.created_at >= ?)
-            WHERE {ranking_scope}
-            GROUP BY s.id
-            ORDER BY total_coins DESC, s.username ASC
-            """,
-            (cutoff, cutoff) + tuple(ranking_scope_params),
-        ).fetchall()
+        if use_rollups:
+            streamer_ranking_rows = conn.execute(
+                f"""
+                SELECT
+                    s.id,
+                    s.username,
+                    s.display_name,
+                    s.avatar_url,
+                    s.follower_count,
+                    s.current_viewers,
+                    s.is_live,
+                    s.is_tracking,
+                    COALESCE(a.total_coins, 0) AS total_coins,
+                    COALESCE(a.gift_events_count, 0) AS gift_events_count,
+                    COALESCE(a.total_gifts_sent, 0) AS total_gifts_sent,
+                    COALESCE(u.unique_gifters, 0) AS unique_gifters,
+                    COALESCE(a.usd_net_sum, 0) AS usd_net_sum,
+                    COALESCE(a.eur_net_sum, 0) AS eur_net_sum,
+                    COALESCE(a.usd_net_low_sum, 0) AS usd_net_low_sum,
+                    COALESCE(a.usd_net_high_sum, 0) AS usd_net_high_sum,
+                    COALESCE(a.eur_net_low_sum, 0) AS eur_net_low_sum,
+                    COALESCE(a.eur_net_high_sum, 0) AS eur_net_high_sum
+                FROM streamers s
+                LEFT JOIN (
+                    SELECT
+                        streamer_id,
+                        SUM(total_coins) AS total_coins,
+                        SUM(events_count) AS gift_events_count,
+                        SUM(total_gifts_sent) AS total_gifts_sent,
+                        SUM(usd_net) AS usd_net_sum,
+                        SUM(eur_net) AS eur_net_sum,
+                        SUM(usd_net_low) AS usd_net_low_sum,
+                        SUM(usd_net_high) AS usd_net_high_sum,
+                        SUM(eur_net_low) AS eur_net_low_sum,
+                        SUM(eur_net_high) AS eur_net_high_sum
+                    FROM gift_hourly
+                    WHERE {hourly_where}
+                    GROUP BY streamer_id
+                ) a ON a.streamer_id = s.id
+                LEFT JOIN (
+                    SELECT streamer_id, COUNT(DISTINCT sender_username) AS unique_gifters
+                    FROM gift_daily_sender
+                    WHERE {rollup_where}
+                    GROUP BY streamer_id
+                ) u ON u.streamer_id = s.id
+                WHERE {ranking_scope}
+                ORDER BY total_coins DESC, s.username ASC
+                """,
+                tuple(hourly_params) + tuple(rollup_params) + tuple(ranking_scope_params),
+            ).fetchall()
+        else:
+            ranking_agg_where: List[str] = []
+            ranking_agg_params: List[Any] = []
+            if cutoff:
+                ranking_agg_where.append("created_at >= ?")
+                ranking_agg_params.append(cutoff)
+            if scope_ids is not None:
+                ranking_agg_where.append(gift_scope)
+                ranking_agg_params.extend(gift_scope_params)
+            ranking_agg_sql = (
+                "WHERE " + " AND ".join(ranking_agg_where) if ranking_agg_where else ""
+            )
+            streamer_ranking_rows = conn.execute(
+                f"""
+                SELECT
+                    s.id,
+                    s.username,
+                    s.display_name,
+                    s.avatar_url,
+                    s.follower_count,
+                    s.current_viewers,
+                    s.is_live,
+                    s.is_tracking,
+                    COALESCE(a.total_coins, 0) AS total_coins,
+                    COALESCE(a.gift_events_count, 0) AS gift_events_count,
+                    COALESCE(a.total_gifts_sent, 0) AS total_gifts_sent,
+                    COALESCE(a.unique_gifters, 0) AS unique_gifters,
+                    COALESCE(a.usd_net_sum, 0) AS usd_net_sum,
+                    COALESCE(a.eur_net_sum, 0) AS eur_net_sum,
+                    COALESCE(a.usd_net_low_sum, 0) AS usd_net_low_sum,
+                    COALESCE(a.usd_net_high_sum, 0) AS usd_net_high_sum,
+                    COALESCE(a.eur_net_low_sum, 0) AS eur_net_low_sum,
+                    COALESCE(a.eur_net_high_sum, 0) AS eur_net_high_sum
+                FROM streamers s
+                LEFT JOIN (
+                    SELECT
+                        streamer_id,
+                        SUM(total_coins) AS total_coins,
+                        COUNT(id) AS gift_events_count,
+                        SUM(repeat_count) AS total_gifts_sent,
+                        COUNT(DISTINCT sender_username) AS unique_gifters,
+                        SUM(usd_net) AS usd_net_sum,
+                        SUM(eur_net) AS eur_net_sum,
+                        SUM(COALESCE(usd_net_low, usd_net)) AS usd_net_low_sum,
+                        SUM(COALESCE(usd_net_high, usd_net)) AS usd_net_high_sum,
+                        SUM(COALESCE(eur_net_low, eur_net)) AS eur_net_low_sum,
+                        SUM(COALESCE(eur_net_high, eur_net)) AS eur_net_high_sum
+                    FROM gift_events
+                    {ranking_agg_sql}
+                    GROUP BY streamer_id
+                ) a ON a.streamer_id = s.id
+                WHERE {ranking_scope}
+                ORDER BY total_coins DESC, s.username ASC
+                """,
+                tuple(ranking_agg_params) + tuple(ranking_scope_params),
+            ).fetchall()
 
         streamers_ranking: List[Dict[str, Any]] = []
         top_streamer_ids: List[int] = []
@@ -857,19 +1282,32 @@ def get_analytics_data(
                 s_meta = next((s for s in streamers_ranking if s["id"] == sid), None)
                 if not s_meta:
                     continue
-                s_rows = conn.execute(
-                    f"""
-                    SELECT
-                        SUBSTR(created_at, 1, {substr_len}) AS bucket,
-                        COALESCE(SUM(total_coins), 0) AS coins
-                    FROM gift_events
-                    WHERE streamer_id = ? AND (? IS NULL OR created_at >= ?)
-                    GROUP BY SUBSTR(created_at, 1, {substr_len})
-                    """,
-                    (sid, cutoff, cutoff),
-                ).fetchall()
-                s_map = {r["bucket"]: int(r["coins"] or 0) for r in s_rows}
-                series_data = [s_map.get(b, 0) for b in buckets]
+                if use_rollups:
+                    s_rows = conn.execute(
+                        f"""
+                        SELECT
+                            DATE(hour_start) AS bucket,
+                            COALESCE(SUM(total_coins), 0) AS coins
+                        FROM gift_hourly
+                        WHERE streamer_id = ?{" AND hour_start >= ?" if cutoff else ""}
+                        GROUP BY DATE(hour_start)
+                        """,
+                        (sid, *([cutoff] if cutoff else [])),
+                    ).fetchall()
+                else:
+                    s_rows = conn.execute(
+                        f"""
+                        SELECT
+                            {bucket_expr} AS bucket,
+                            COALESCE(SUM(total_coins), 0) AS coins
+                        FROM gift_events
+                        WHERE streamer_id = ?{cutoff_sql}
+                        GROUP BY {bucket_expr}
+                        """,
+                        (sid, *cutoff_params),
+                    ).fetchall()
+                s_map = {str(r["bucket"]): int(r["coins"] or 0) for r in s_rows}
+                series_data = [s_map.get(str(b), 0) for b in buckets]
                 multi_streamer_datasets.append({
                     "streamer_id": sid,
                     "username": s_meta["username"],
@@ -878,31 +1316,56 @@ def get_analytics_data(
                 })
 
         # 9. Aufgezeichnete Sessions & Hourly Run-Rates
-        sessions_rows = conn.execute(
-            f"""
-            SELECT
-                ss.*,
-                s.username AS streamer_username,
-                s.display_name AS streamer_display_name,
-                COALESCE(SUM(g.total_coins), 0) AS session_coins,
-                COALESCE(SUM(g.usd_net), 0) AS usd_net_sum,
-                COALESCE(SUM(g.eur_net), 0) AS eur_net_sum,
-                COALESCE(SUM(COALESCE(g.usd_net_low, g.usd_net)), 0) AS usd_net_low_sum,
-                COALESCE(SUM(COALESCE(g.usd_net_high, g.usd_net)), 0) AS usd_net_high_sum,
-                COALESCE(SUM(COALESCE(g.eur_net_low, g.eur_net)), 0) AS eur_net_low_sum,
-                COALESCE(SUM(COALESCE(g.eur_net_high, g.eur_net)), 0) AS eur_net_high_sum,
-                COUNT(g.id) AS session_gifts
-            FROM stream_sessions ss
-            JOIN streamers s ON s.id = ss.streamer_id
-            LEFT JOIN gift_events g ON g.session_id = ss.id
-            WHERE {session_scope}
-              AND (? IS NULL OR ss.started_at >= ?)
-            GROUP BY ss.id
-            ORDER BY ss.started_at DESC, ss.id DESC
-            LIMIT 25
-            """,
-            tuple(session_scope_params) + (cutoff, cutoff),
-        ).fetchall()
+        session_cutoff_sql, session_cutoff_params = _cutoff_clause("ss.started_at", cutoff)
+        if use_rollups:
+            sessions_rows = conn.execute(
+                f"""
+                SELECT
+                    ss.*,
+                    s.username AS streamer_username,
+                    s.display_name AS streamer_display_name,
+                    COALESCE(gs.total_coins, 0) AS session_coins,
+                    COALESCE(gs.usd_net, 0) AS usd_net_sum,
+                    COALESCE(gs.eur_net, 0) AS eur_net_sum,
+                    COALESCE(gs.usd_net_low, 0) AS usd_net_low_sum,
+                    COALESCE(gs.usd_net_high, 0) AS usd_net_high_sum,
+                    COALESCE(gs.eur_net_low, 0) AS eur_net_low_sum,
+                    COALESCE(gs.eur_net_high, 0) AS eur_net_high_sum,
+                    COALESCE(gs.events_count, 0) AS session_gifts
+                FROM stream_sessions ss
+                JOIN streamers s ON s.id = ss.streamer_id
+                LEFT JOIN gift_session gs ON gs.session_id = ss.id
+                WHERE {session_scope}{session_cutoff_sql}
+                ORDER BY ss.started_at DESC, ss.id DESC
+                LIMIT 25
+                """,
+                tuple(session_scope_params) + tuple(session_cutoff_params),
+            ).fetchall()
+        else:
+            sessions_rows = conn.execute(
+                f"""
+                SELECT
+                    ss.*,
+                    s.username AS streamer_username,
+                    s.display_name AS streamer_display_name,
+                    COALESCE(SUM(g.total_coins), 0) AS session_coins,
+                    COALESCE(SUM(g.usd_net), 0) AS usd_net_sum,
+                    COALESCE(SUM(g.eur_net), 0) AS eur_net_sum,
+                    COALESCE(SUM(COALESCE(g.usd_net_low, g.usd_net)), 0) AS usd_net_low_sum,
+                    COALESCE(SUM(COALESCE(g.usd_net_high, g.usd_net)), 0) AS usd_net_high_sum,
+                    COALESCE(SUM(COALESCE(g.eur_net_low, g.eur_net)), 0) AS eur_net_low_sum,
+                    COALESCE(SUM(COALESCE(g.eur_net_high, g.eur_net)), 0) AS eur_net_high_sum,
+                    COUNT(g.id) AS session_gifts
+                FROM stream_sessions ss
+                JOIN streamers s ON s.id = ss.streamer_id
+                LEFT JOIN gift_events g ON g.session_id = ss.id
+                WHERE {session_scope}{session_cutoff_sql}
+                GROUP BY ss.id
+                ORDER BY ss.started_at DESC, ss.id DESC
+                LIMIT 25
+                """,
+                tuple(session_scope_params) + tuple(session_cutoff_params),
+            ).fetchall()
 
         now_dt = datetime.now()
         sessions = []
@@ -945,7 +1408,7 @@ def get_analytics_data(
             })
 
     selected_group = get_streamer_group(group_id) if group_id else None
-    return {
+    result = {
         "period": period,
         "group_id": group_id,
         "selected_group": selected_group,
@@ -981,6 +1444,10 @@ def get_analytics_data(
         "streamers_ranking": streamers_ranking,
         "sessions": sessions,
     }
+    with _analytics_cache_lock:
+        _analytics_cache[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    _redis_analytics_set(cache_key, result, max(int(cache_ttl), 300))
+    return result
 
 
 def build_streamer_bot_report(
@@ -1265,6 +1732,7 @@ def get_chart_timeline(
     cutoff = _get_period_cutoff(norm)
     hourly = norm in ("today", "24h")
     substr_len = 13 if hourly else 10
+    bucket_expr = f"SUBSTR(created_at, 1, {substr_len})" if hourly else "DATE(created_at)"
     scope_condition, scope_params = _scope_sql("streamer_id", scope_ids)
     if cutoff is None:
         where_sql = scope_condition
@@ -1277,13 +1745,13 @@ def get_chart_timeline(
         rows = conn.execute(
             f"""
             SELECT
-                SUBSTR(created_at, 1, {substr_len}) AS bucket,
+                {bucket_expr} AS bucket,
                 COALESCE(SUM(eur_net), 0) AS eur_net_sum,
                 COALESCE(SUM(total_coins), 0) AS coins_sum,
                 COUNT(id) AS events_count
             FROM gift_events
             WHERE {where_sql}
-            GROUP BY SUBSTR(created_at, 1, {substr_len})
+            GROUP BY {bucket_expr}
             ORDER BY bucket ASC
             """,
             tuple(params),

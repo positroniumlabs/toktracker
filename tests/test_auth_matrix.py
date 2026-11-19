@@ -13,6 +13,7 @@ import httpx
 
 from app import app
 from shared.auth_store import admin_auth_manager
+from shared.config import config
 
 ADMIN_ENDPOINTS = (
     "/api/overview",
@@ -50,6 +51,69 @@ class TestAuthorizationMatrix(unittest.IsolatedAsyncioTestCase):
     async def test_api_key_query_parameter_is_accepted(self):
         res = await self.client.get("/api/overview", params={"api_key": "test-api-key"})
         self.assertEqual(res.status_code, 200)
+
+    async def test_second_api_key_is_accepted(self):
+        previous = config.api_keys_raw
+        try:
+            config.api_keys_raw = "bot:test-api-key-2,monitor:test-api-key-3"
+            res = await self.client.get("/api/overview", headers={"X-API-Key": "test-api-key-2"})
+            self.assertEqual(res.status_code, 200)
+
+            res = await self.client.get("/api/overview", params={"api_key": "test-api-key-3"})
+            self.assertEqual(res.status_code, 200)
+        finally:
+            config.api_keys_raw = previous
+
+    async def test_auth_me_reports_anonymous(self):
+        res = await self.client.get("/api/auth/me")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertFalse(body["authenticated"])
+        self.assertIsNone(body["role"])
+        self.assertIn("public.view", body["permissions"])
+
+    async def test_auth_me_reports_admin_session(self):
+        token = admin_auth_manager.create_session_token(admin_label="me_admin")
+        res = await self.client.get("/api/auth/me", headers={"X-Admin-Session": token})
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["authenticated"])
+        self.assertEqual(body["auth_type"], "session")
+        self.assertTrue(body["is_admin"])
+        self.assertEqual(body["role"], "admin")
+        self.assertEqual(body["admin_label"], "me_admin")
+
+    async def test_auth_me_reports_api_key_name(self):
+        previous = config.api_keys_raw
+        try:
+            config.api_keys_raw = "bot:me-api-key-2"
+            res = await self.client.get("/api/auth/me", headers={"X-API-Key": "me-api-key-2"})
+        finally:
+            config.api_keys_raw = previous
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["authenticated"])
+        self.assertEqual(body["auth_type"], "api_key")
+        self.assertEqual(body["api_key_name"], "bot")
+        self.assertTrue(body["is_admin"])
+
+    async def test_db_api_keys_apply_when_env_is_empty(self):
+        from shared.db import update_settings
+
+        previous_raw, previous_key = config.api_keys_raw, config.api_key
+        try:
+            config.api_keys_raw = ""
+            config.api_key = ""
+            update_settings({"api_keys": "db:db-test-key"})
+
+            res = await self.client.get("/api/overview", headers={"X-API-Key": "db-test-key"})
+            self.assertEqual(res.status_code, 200)
+
+            wrong = await self.client.get("/api/overview", headers={"X-API-Key": "test-api-key"})
+            self.assertEqual(wrong.status_code, 401)
+        finally:
+            config.api_keys_raw, config.api_key = previous_raw, previous_key
+            update_settings({"api_keys": ""})
 
     async def test_admin_session_grants_admin_access(self):
         token = admin_auth_manager.create_session_token(admin_label="matrix_admin")

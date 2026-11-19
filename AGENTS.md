@@ -154,6 +154,25 @@ API-Keys werden intern als `admin` behandelt. Endpunkte sichern sich über
 Admin-only-Fallback. Neue geschützte Endpunkte müssen ein passendes Recht
 verwenden, statt pauschal `verify_admin_or_api_key` zu nehmen.
 
+### Multi-API-Keys
+
+Mehrere benannte API-Keys laufen über `TIKTOK_API_KEYS` (Env) bzw. das
+Settings-Feld `api_keys` im Format `name:key,name2:key2`; der Legacy-Key
+`TIKTOK_API_KEY`/`api_key` bleibt gültig. Parser und konstantes Matching liegen
+in [`shared/api_keys.py`](./shared/api_keys.py), die Auflösung in
+`configured_api_key_entries()` / `match_configured_api_key()` in
+[`shared/api_deps.py`](./shared/api_deps.py). Neue Prüfstellen müssen diese
+Helfer nutzen, nicht `config.api_key` direkt. Details:
+[`docs/api-keys.md`](./docs/api-keys.md).
+
+### Identität & zusätzliche APIs
+
+- `GET /api/auth/me` liefert die Identität der aktuellen Session bzw. des
+  API-Keys (Rolle, effektive Rechte, `api_key_name`) und ist bewusst auch
+  anonym erreichbar (`authenticated: false`).
+- Live-Alert-Abos (`streamer_alerts`) sind unter `GET/POST/DELETE /api/alerts`
+  (plus `/api/v1/alerts`) verfügbar und spiegeln die Bot-Befehle `/alert`.
+
 ### Bot-Rechte (`bot.*`)
 
 Telegram-Befehle sind ebenfalls an die Rechte-Matrix gekoppelt, nutzen aber
@@ -244,7 +263,7 @@ Beachte bei Änderungen an der Codebasis zwingend folgende Regeln:
 3. **API & Schemas**:
    - Neue Request/Response-Objekte in [`schemas.py`](./schemas.py) definieren.
    - API-Endpunkte in [`app.py`](./app.py) immer mit Dependency `verify_admin_or_api_key` absichern, es sei denn, sie sind explizit öffentlich (wie `/public` oder `/api/auth/*`).
-   - Abwärtskompatibilität: Viele Endpunkte sind sowohl unter `/api/...` als auch `/api/v1/...` registriert.
+   - Abwärtskompatibilität: Viele Endpunkte sind sowohl unter `/api/...` als auch `/api/v1/...` registriert. Neue fachliche Endpunkte erhalten ebenfalls einen `/api/v1`-Alias; Auth-, Mini-App- und Public-Pfade bleiben unversioniert.
 
 4. **Fehlertoleranz**:
    - Wenn der Telegram-Bot nicht erreichbar ist (z.B. falscher Token), darf FastAPI nicht abstürzen. Das System ist fehlertolerant aufgebaut (`telegram_bot_service.start()` fängt Fehler isoliert ab).
@@ -264,6 +283,15 @@ Kurzregeln für neue Seiten:
   Diese Asset-Token sind Datei-Cache-Buster und **unabhängig** von der Produktversion
   (`shared/version.py`); die Produktversion wird im Footer und in `/api/health` angezeigt.
 - [`tests/test_branding.py`](./tests/test_branding.py) und [`tests/test_frontend_assets.py`](./tests/test_frontend_assets.py) bei neuen Seiten/Assets mitpflegen.
+
+### API-Only-Modus
+
+- `API_ONLY=1` registriert nur API-Routen; UI-Seiten laufen über den
+  `ui_route`-Helper in `app.py`. Neue HTML-Seiten **müssen** `@ui_route(...)`
+  statt `@app.get(...)` verwenden, sonst erscheinen sie auch im API-Only-Modus.
+- Statische Mounts (`/static`, `/pictures`) werden in diesem Modus nicht
+  registriert; `/api/health` bleibt öffentlich.
+- Details und Deployment-Beispiel: [`docs/api-only.md`](./docs/api-only.md).
 
 ---
 

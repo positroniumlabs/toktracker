@@ -26,6 +26,11 @@ router = APIRouter()
     tags=["Revenue"],
     dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
 )
+@router.get(
+    "/api/v1/revenue/profiles",
+    tags=["Revenue"],
+    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+)
 def api_revenue_profiles():
     init_db()
     with get_db() as conn:
@@ -55,6 +60,11 @@ def api_revenue_profiles():
     tags=["Revenue"],
     dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
 )
+@router.post(
+    "/api/v1/revenue/profiles/{profile_id}",
+    tags=["Revenue"],
+    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+)
 def api_update_revenue_profile(
     profile_id: int,
     payload: Dict[str, Any] = Body(...),
@@ -68,6 +78,11 @@ def api_update_revenue_profile(
 
 @router.post(
     "/api/revenue/assign",
+    tags=["Revenue"],
+    dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))],
+)
+@router.post(
+    "/api/v1/revenue/assign",
     tags=["Revenue"],
     dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))],
 )

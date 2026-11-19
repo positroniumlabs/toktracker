@@ -40,6 +40,25 @@ class TestSessionSecretHardening(unittest.TestCase):
         self.assertEqual(cfg.session_cookie_secure, "auto")
 
 
+class TestApiAnalyticsConfig(unittest.TestCase):
+    def test_sample_rate_is_clamped(self):
+        self.assertEqual(AppConfig(api_analytics_sample_rate=2.0).api_analytics_sample_rate, 1.0)
+        self.assertEqual(AppConfig(api_analytics_sample_rate=-1.0).api_analytics_sample_rate, 0.0)
+        self.assertEqual(AppConfig(api_analytics_sample_rate=0.25).api_analytics_sample_rate, 0.25)
+
+
+class TestRetentionConfig(unittest.TestCase):
+    def test_values_are_clamped(self):
+        cfg = AppConfig(
+            analytics_stale_ttl_seconds=-2,
+            api_calls_retention_days=-5,
+            chat_retention_days=-1,
+        )
+        self.assertEqual(cfg.analytics_stale_ttl_seconds, 0)
+        self.assertEqual(cfg.api_calls_retention_days, 0)
+        self.assertEqual(cfg.chat_retention_days, 0)
+
+
 class TestTimezone(unittest.TestCase):
     def test_config_exposes_default_timezone(self):
         self.assertEqual(AppConfig().app_timezone, "Europe/Berlin")

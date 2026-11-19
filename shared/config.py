@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
+from shared.api_keys import ApiKeyEntry, parse_api_key_entries
+
 logger = logging.getLogger("toktracker.config")
 
 # Projekt-Wurzelverzeichnis (/app bzw. Repo-Root)
@@ -105,12 +107,18 @@ class AppConfig:
 
     # API-Sicherheit & Admin-Session-Signierung
     api_key: str = os.getenv("TIKTOK_API_KEY", "").strip()
+    # Mehrere benannte API-Keys: "name:key,name2:key2" (hat Vorrang vor api_key).
+    api_keys_raw: str = os.getenv("TIKTOK_API_KEYS", "").strip()
     session_secret: str = os.getenv("SESSION_SECRET", "").strip()
     admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
 
     # Zugriffssperre: "whitelist" = nur per Telegram freigeschaltete Nutzer (oder API-Key)
     # kommen an die App; "off" = öffentlicher Betrieb wie zuvor.
     access_gate: str = os.getenv("ACCESS_GATE", "whitelist").strip().lower()
+
+    # API-Only-Modus: Es werden nur API-Routen registriert, keine Weboberfläche
+    # (HTML-Seiten, Templates, /static, /pictures).
+    api_only: bool = _env_bool("API_ONLY", False)
 
     # Öffentliche Infoseite unter "/". Wenn deaktiviert, zeigt "/" wieder das
     # öffentliche Live-Panel (und unterliegt dann der Zugriffssperre).
@@ -121,6 +129,21 @@ class AppConfig:
     trust_proxy_headers: bool = _env_bool("TRUST_PROXY_HEADERS", True)
     allow_api_key_query: bool = _env_bool("ALLOW_API_KEY_QUERY", True)
     enable_api_docs: bool = _env_bool("ENABLE_API_DOCS", False)
+
+    # API-Call-Analytics (Tabelle api_calls): Batching ist immer aktiv,
+    # die Stichprobe reduziert Schreiblast bei hohem API-Traffic (1.0 = 100 %).
+    api_analytics_enabled: bool = _env_bool("API_ANALYTICS_ENABLED", True)
+    api_analytics_sample_rate: float = float(os.getenv("API_ANALYTICS_SAMPLE_RATE", "1.0"))
+
+    # Analytics-Cache: Stale-While-Revalidate liefert abgelaufene Ergebnisse
+    # sofort aus und berechnet sie im Hintergrund neu. 0 deaktiviert das.
+    analytics_swr_enabled: bool = _env_bool("ANALYTICS_SWR_ENABLED", True)
+    analytics_stale_ttl_seconds: int = int(os.getenv("ANALYTICS_STALE_TTL_SECONDS", "300"))
+    analytics_redis_cache_enabled: bool = _env_bool("ANALYTICS_REDIS_CACHE_ENABLED", True)
+
+    # Retention für hochvolumige Analytik-/Chat-Tabellen (0 = unbegrenzt).
+    api_calls_retention_days: int = int(os.getenv("API_CALLS_RETENTION_DAYS", "30"))
+    chat_retention_days: int = int(os.getenv("CHAT_RETENTION_DAYS", "7"))
 
     # TikTokLive Session & Authentifizierung (für altersbeschränkte Streams / höhere Rate-Limits)
     tiktok_session_id: str = os.getenv("TIKTOK_SESSION_ID", "").strip()
@@ -206,6 +229,11 @@ class AppConfig:
                 "einzige Datenbank-Engine."
             )
 
+        self.api_analytics_sample_rate = max(0.0, min(1.0, self.api_analytics_sample_rate))
+        self.analytics_stale_ttl_seconds = max(0, self.analytics_stale_ttl_seconds)
+        self.api_calls_retention_days = max(0, self.api_calls_retention_days)
+        self.chat_retention_days = max(0, self.chat_retention_days)
+
         if self.database_url.lower().startswith(("mysql://", "mysql+pymysql://", "mariadb://")):
             parsed = urlparse(self.database_url)
             if parsed.hostname:
@@ -260,8 +288,8 @@ class AppConfig:
             self.session_secret_source = "env"
             return
 
-        if self.telegram_bot_token and self.api_key:
-            seed = f"toktracker-session-{self.telegram_bot_token}-{self.api_key}-{BASE_DIR}"
+        if self.telegram_bot_token and self.primary_api_key:
+            seed = f"toktracker-session-{self.telegram_bot_token}-{self.primary_api_key}-{BASE_DIR}"
             self.session_secret = hashlib.sha256(seed.encode("utf-8")).hexdigest()
             self.session_secret_source = "derived"
             logger.warning(
@@ -276,6 +304,22 @@ class AppConfig:
             "SESSION_SECRET nicht gesetzt und keine Ableitungsquelle vorhanden – es wird ein zufälliges "
             "Laufzeit-Secret erzeugt. Alle Admin-Sessions werden bei jedem Neustart ungültig!"
         )
+
+    @property
+    def api_key_entries(self) -> List[ApiKeyEntry]:
+        """Aktive API-Keys aus der Umgebung (Liste vor Legacy-Einzelkey)."""
+        raw = (self.api_keys_raw or "").strip()
+        if raw:
+            return parse_api_key_entries(raw)
+        return parse_api_key_entries(self.api_key)
+
+    @property
+    def primary_api_key(self) -> str:
+        """Erster konfigurierter Key (Session-Ableitung & Service-zu-Service)."""
+        entries = self.api_key_entries
+        if entries:
+            return entries[0].secret
+        return (self.api_key or "").strip()
 
     @property
     def has_access_gate(self) -> bool:
@@ -300,7 +344,7 @@ class AppConfig:
 
     @property
     def has_api_key(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_key_entries)
 
     @property
     def env_allowed_telegram_ids(self) -> Set[int]:
@@ -342,9 +386,13 @@ class AppConfig:
             "sign_api_key_masked": _mask_secret(self.tiktok_sign_api_key),
             "access_gate": self.access_gate,
             "landing_page_enabled": self.landing_page_enabled,
+            "api_only": self.api_only,
             "has_api_key_protection": self.has_api_key,
+            "api_key_count": len(self.api_key_entries),
             "api_key_query_allowed": self.allow_api_key_query,
             "api_docs_enabled": self.enable_api_docs,
+            "api_analytics_enabled": self.api_analytics_enabled,
+            "api_analytics_sample_rate": self.api_analytics_sample_rate,
             "session_secret_source": self.session_secret_source,
             "session_cookie_secure": self.session_cookie_secure,
             "trust_proxy_headers": self.trust_proxy_headers,

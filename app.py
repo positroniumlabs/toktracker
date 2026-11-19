@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -65,6 +66,7 @@ from database import (
     upsert_streamer,
 )
 from routers.access import router as access_router
+from routers.alerts import router as alerts_router
 from routers.exports import router as exports_router
 from routers.revenue import router as revenue_router
 from routers.system import router as system_router
@@ -83,8 +85,9 @@ from schemas import (
 )
 from shared.access_gate import is_exempt_path, session_grants_access, wants_json
 from shared.api_deps import (
-    api_key_matches,
     extract_session_token,
+    match_configured_api_key,
+    provided_api_key,
     require_permission,
     resolve_access_payload,
     session_payload_from_request,
@@ -220,6 +223,17 @@ async def lifespan(app_instance: FastAPI):
         config.session_secret_source,
     )
 
+    if config.api_only:
+        if not config.api_key_entries:
+            logger.warning(
+                "API_ONLY=1, aber kein API-Key konfiguriert – die API ist nur dann geschützt, "
+                "wenn ACCESS_GATE=whitelist greift."
+            )
+        if not config.has_access_gate:
+            logger.warning(
+                "API_ONLY=1 und ACCESS_GATE=off – die API ist ohne API-Key öffentlich erreichbar."
+            )
+
     init_db()
     with get_db() as conn:
         count = conn.execute("SELECT COUNT(*) FROM streamers").fetchone()[0]
@@ -263,9 +277,10 @@ app = FastAPI(
     openapi_url="/openapi.json" if config.enable_api_docs else None,
 )
 
-app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
-if os.path.isdir(os.path.join(BASE_DIR, "pictures")):
-    app.mount("/pictures", StaticFiles(directory=os.path.join(BASE_DIR, "pictures")), name="pictures")
+if not config.api_only:
+    app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+    if os.path.isdir(os.path.join(BASE_DIR, "pictures")):
+        app.mount("/pictures", StaticFiles(directory=os.path.join(BASE_DIR, "pictures")), name="pictures")
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 
 # Marken-Konstanten zentral in allen Templates verfügbar machen.
@@ -416,6 +431,8 @@ async def track_page_views_middleware(request: Request, call_next):
         except Exception:
             pass
     elif path.startswith(("/api", "/api/v1")):
+        if not config.api_analytics_enabled:
+            return response
         try:
             ref = request.headers.get("referer", "")
             host = request.headers.get("host", "").lower()
@@ -430,11 +447,10 @@ async def track_page_views_middleware(request: Request, call_next):
             x_admin_sess = request.headers.get("x-admin-session", "")
 
             # 1. Auth-Klassifikation
-            configured_key = (config.api_key or get_settings().get("api_key") or "").strip()
             if x_api_key or query_api_key:
                 auth_type = "api_key"
                 provided_k = x_api_key or query_api_key
-                api_key_name = "configured" if api_key_matches(provided_k, configured_key) else "custom"
+                api_key_name = match_configured_api_key(provided_k) or "custom"
             elif auth_header.lower().startswith("bearer "):
                 auth_type = "bearer"
                 api_key_name = ""
@@ -480,7 +496,7 @@ async def track_page_views_middleware(request: Request, call_next):
                 or path in ("/api/health", "/api/v1/health", "/favicon.ico")
             ))
 
-            if not is_internal_poll:
+            if not is_internal_poll and random.random() < config.api_analytics_sample_rate:
                 client_ip = _extract_client_ip(request)
                 salt = config.session_secret or "toktracker_salt_2026"
                 ip_hash = hashlib.sha256(f"{client_ip}:{salt}".encode("utf-8")).hexdigest()[:20]
@@ -491,21 +507,20 @@ async def track_page_views_middleware(request: Request, call_next):
                     q_str = re.sub(r'(api_key=[^&]{3})[^&]+', r'\1***', q_str)
                     q_str = re.sub(r'(password=[^&]{2})[^&]+', r'\1***', q_str)
 
-                _spawn_bg(
-                    asyncio.to_thread(
-                        record_api_call,
-                        endpoint=path,
-                        method=request.method,
-                        status_code=response.status_code,
-                        response_time_ms=duration_ms,
-                        client_ip=client_ip,
-                        ip_hash=ip_hash,
-                        user_agent=ua,
-                        auth_type=auth_type,
-                        api_key_name=api_key_name,
-                        is_external=is_external,
-                        query_params=q_str,
-                    )
+                # record_api_call puffert nur noch (Queue), der Hintergrund-
+                # Writer schreibt die Einträge gebündelt in die DB.
+                record_api_call(
+                    endpoint=path,
+                    method=request.method,
+                    status_code=response.status_code,
+                    response_time_ms=duration_ms,
+                    client_ip=client_ip,
+                    ip_hash=ip_hash,
+                    user_agent=ua,
+                    auth_type=auth_type,
+                    api_key_name=api_key_name,
+                    is_external=is_external,
+                    query_params=q_str,
                 )
         except Exception:
             pass
@@ -527,6 +542,11 @@ async def access_gate_middleware(request: Request, call_next):
         return await call_next(request)
 
     path = request.url.path
+    # API-Only: Es existiert keine Weboberfläche. Nicht-API-Pfade antworten mit
+    # 404 statt mit einem Login-Redirect (der dann selbst ins Leere liefe).
+    if config.api_only and path != "/robots.txt" and not path.startswith("/api/"):
+        return Response("Not Found", status_code=404)
+
     if not is_exempt_path(path):
         token = (
             request.cookies.get(AdminAuthManager.COOKIE_NAME)
@@ -547,8 +567,7 @@ async def access_gate_middleware(request: Request, call_next):
                 or ""
             ).strip()
             if provided_key:
-                configured_key = (config.api_key or get_settings().get("api_key") or "").strip()
-                allowed = api_key_matches(provided_key, configured_key)
+                allowed = match_configured_api_key(provided_key) is not None
 
         if not allowed:
             if wants_json(path, request.headers.get("accept", "")):
@@ -690,6 +709,34 @@ def _resolve_post_login_redirect(next_value: Optional[str], role: Optional[str])
     return _safe_next_path(next_value) or _redirect_for_role(role)
 
 
+def _identity_from_session(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Einheitliche Identitäts-/Rechte-Antwort für /api/auth/me und die Mini-App."""
+    if not payload:
+        return {
+            "authenticated": False,
+            "auth_type": None,
+            "is_admin": False,
+            "is_whitelisted": False,
+            "role": None,
+            "permissions": [PERM_PUBLIC_VIEW],
+            "admin_label": None,
+            "exp": None,
+        }
+
+    role = normalize_role(payload.get("role"))
+    blocked = is_blocked(payload.get("is_allowed", True))
+    return {
+        "authenticated": True,
+        "auth_type": "session",
+        "is_admin": role == ROLE_ADMIN and not blocked,
+        "is_whitelisted": role in (ROLE_USER, ROLE_MODERATOR, ROLE_ADMIN) and not blocked,
+        "role": role,
+        "permissions": sorted(session_permissions(payload)),
+        "admin_label": payload.get("sub", "admin"),
+        "exp": payload.get("exp"),
+    }
+
+
 def _login_url(error: Optional[str] = None, next_url: Optional[str] = None) -> str:
     """Baut eine Login-URL mit optionaler Fehlermeldung und Rücksprungziel."""
     params: Dict[str, str] = {}
@@ -745,7 +792,23 @@ def _enrich_streamer_card(streamer_row: Dict[str, Any], hours: int) -> StreamerR
 # 1. TOKTRACKER WEB-INTERFACE: PUBLIC PANEL (/), LOGIN (/login) & ADMIN (/admin)
 # =====================================================================
 
-@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def ui_route(path: str, **kwargs: Any):
+    """
+    Registriert eine HTML-Seite nur außerhalb des API-Only-Modus.
+
+    Im API-Only-Betrieb existiert die Route gar nicht – Requests laufen ins 404,
+    statt eine UI zu rendern oder auf /login umzuleiten.
+    """
+
+    def decorator(func: Any) -> Any:
+        if not config.api_only:
+            app.add_api_route(path, func, **kwargs)
+        return func
+
+    return decorator
+
+
+@ui_route("/", response_class=HTMLResponse, include_in_schema=False)
 def start_page(request: Request):
     """
     Öffentliche Infoseite unter "/".
@@ -770,8 +833,8 @@ def start_page(request: Request):
     )
 
 
-@app.get("/public", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/panel", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/public", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/panel", response_class=HTMLResponse, include_in_schema=False)
 def public_panel(request: Request):
     """
     Öffentliches User-Panel (/public, /panel) für Zuschauer (Read-Only).
@@ -810,9 +873,9 @@ def public_panel(request: Request):
     )
 
 
-@app.get("/miniapp", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/webapp", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/app", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/miniapp", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/webapp", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/app", response_class=HTMLResponse, include_in_schema=False)
 async def miniapp_page(request: Request):
     """
     Mobile-First Telegram Mini-App & WebApp (/miniapp).
@@ -840,6 +903,8 @@ async def miniapp_page(request: Request):
 @app.get("/robots.txt", include_in_schema=False)
 async def robots_txt():
     """Während der Sperre: alles verbieten. Sonst: Indexierung erlauben."""
+    if config.api_only:
+        return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
     if config.has_access_gate:
         if config.landing_page_enabled:
             # Nur die exakte Startseite freigeben, den Rest der App sperren.
@@ -851,7 +916,7 @@ async def robots_txt():
     return Response("User-agent: *\nAllow: /\n", media_type="text/plain")
 
 
-@app.get("/login", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/login", response_class=HTMLResponse, include_in_schema=False)
 async def admin_login_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -917,7 +982,7 @@ async def admin_logout(request: Request):
     return response
 
 
-@app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/admin", response_class=HTMLResponse, include_in_schema=False)
 async def admin_console(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -951,7 +1016,7 @@ async def admin_console(
     )
 
 
-@app.get("/access", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/access", response_class=HTMLResponse, include_in_schema=False)
 def access_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -1030,7 +1095,7 @@ def access_page(
     )
 
 
-@app.get("/site-analytics", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/site-analytics", response_class=HTMLResponse, include_in_schema=False)
 async def site_analytics_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -1062,7 +1127,7 @@ async def site_analytics_page(
     )
 
 
-@app.get("/stats", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/stats", response_class=HTMLResponse, include_in_schema=False)
 async def stats_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -1101,7 +1166,7 @@ async def stats_page(
     )
 
 
-@app.get("/donor-radar", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/donor-radar", response_class=HTMLResponse, include_in_schema=False)
 async def donor_radar_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -1134,7 +1199,7 @@ async def donor_radar_page(
     )
 
 
-@app.get("/chat-intelligence", response_class=HTMLResponse, include_in_schema=False)
+@ui_route("/chat-intelligence", response_class=HTMLResponse, include_in_schema=False)
 async def chat_intelligence_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
@@ -1411,6 +1476,40 @@ async def api_auth_password(
     )
     _set_admin_session_cookie(resp, admin_label=admin_label, request=request)
     return resp
+
+
+@app.get(
+    "/api/auth/me",
+    tags=["Admin Authentication"],
+    summary="Identität und effektive Rechte der aktuellen Session bzw. des API-Keys",
+)
+def api_auth_me(
+    toktracker_admin_session: Optional[str] = Cookie(default=None),
+    x_admin_session: Optional[str] = Header(default=None, alias="X-Admin-Session"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    api_key: Optional[str] = Query(default=None, description="Optionaler API-Key per Query-Parameter"),
+):
+    token = extract_session_token(toktracker_admin_session, x_admin_session, authorization)
+    session_payload = verify_session_token(token)
+    if session_payload:
+        return _identity_from_session(session_payload)
+
+    matched_name = match_configured_api_key(provided_api_key(x_api_key, api_key))
+    if matched_name:
+        return {
+            "authenticated": True,
+            "auth_type": "api_key",
+            "api_key_name": matched_name,
+            "is_admin": True,
+            "is_whitelisted": True,
+            "role": ROLE_ADMIN,
+            "permissions": sorted(ALL_PERMISSIONS),
+            "admin_label": "api_key",
+            "exp": None,
+        }
+
+    return _identity_from_session(None)
 
 
 # =====================================================================
@@ -2053,31 +2152,7 @@ async def api_miniapp_auth_status(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ):
     token = extract_session_token(toktracker_admin_session, x_admin_session, authorization)
-
-    session_payload = verify_session_token(token)
-    if session_payload:
-        role = normalize_role(session_payload.get("role"))
-        is_admin = role == ROLE_ADMIN and not is_blocked(session_payload.get("is_allowed", True))
-        is_whitelisted = role in (ROLE_USER, ROLE_MODERATOR, ROLE_ADMIN) and not is_blocked(
-            session_payload.get("is_allowed", True)
-        )
-        return {
-            "authenticated": True,
-            "is_admin": is_admin,
-            "is_whitelisted": is_whitelisted,
-            "role": role,
-            "permissions": sorted(session_permissions(session_payload)),
-            "admin_label": session_payload.get("sub", "admin"),
-            "exp": session_payload.get("exp"),
-        }
-    return {
-        "authenticated": False,
-        "is_admin": False,
-        "is_whitelisted": False,
-        "role": None,
-        "permissions": [PERM_PUBLIC_VIEW],
-        "admin_label": None,
-    }
+    return _identity_from_session(verify_session_token(token))
 
 
 @app.get(
@@ -2344,12 +2419,14 @@ async def api_analytics(
     streamer_id: Optional[int] = Query(None, description="Optionale Streamer-ID für Einzelanalyse (sonst alle Streamer)"),
     group_id: Optional[int] = Query(None, description="Optionale Streamer-Gruppe als Scope"),
     period: str = Query("all", description="all | today | 24h | 7d | 30d"),
+    force_refresh: bool = Query(False, description="Cache umgehen und neu berechnen"),
 ):
     return await asyncio.to_thread(
         get_analytics_data,
         streamer_id=streamer_id,
         period=period,
         group_id=group_id,
+        force_refresh=force_refresh,
     )
 
 
@@ -3107,6 +3184,7 @@ app.include_router(revenue_router)
 app.include_router(exports_router)
 app.include_router(system_router)
 app.include_router(access_router)
+app.include_router(alerts_router)
 
 
 if __name__ == "__main__":
