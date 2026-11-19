@@ -107,6 +107,7 @@ from shared.permissions import (
     BOT_COMMAND_LABELS,
     BOT_COMMAND_PERMISSIONS,
     PERM_ANALYTICS_VIEW,
+    PERM_API_KEYS_MANAGE,
     PERM_CHATINTEL_VIEW,
     PERM_CRM_EDIT,
     PERM_EXPORT_DOWNLOAD,
@@ -1092,6 +1093,7 @@ def access_page(
             "bot_permissions": bot_permissions,
             "bot_commands": bot_commands,
             "can_manage_settings": has_permission(session_payload, PERM_SETTINGS_MANAGE),
+            "can_manage_api_keys": has_permission(session_payload, PERM_API_KEYS_MANAGE),
         },
     )
 

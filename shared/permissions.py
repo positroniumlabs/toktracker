@@ -71,6 +71,7 @@ PERM_STREAMERS_MANAGE = "streamers.manage"
 PERM_GIFTS_BOOK = "gifts.book"
 PERM_SETTINGS_MANAGE = "settings.manage"
 PERM_USERS_MANAGE = "users.manage"
+PERM_API_KEYS_MANAGE = "api_keys.manage"
 PERM_SYSTEM_MANAGE = "system.manage"
 PERM_REPORTS_SEND = "reports.send"
 
@@ -114,6 +115,7 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     PERM_GIFTS_BOOK,
     PERM_SETTINGS_MANAGE,
     PERM_USERS_MANAGE,
+    PERM_API_KEYS_MANAGE,
     PERM_SYSTEM_MANAGE,
     PERM_REPORTS_SEND,
     PERM_BOT_PUBLIC_VIEW,
@@ -168,6 +170,7 @@ PERMISSION_LABELS: Dict[str, str] = {
     PERM_GIFTS_BOOK: "Geschenke manuell buchen",
     PERM_SETTINGS_MANAGE: "Einstellungen & Zugriffsmodus verwalten",
     PERM_USERS_MANAGE: "Nutzer, Whitelist & Rollen verwalten",
+    PERM_API_KEYS_MANAGE: "API-Keys anlegen, rotieren & löschen",
     PERM_SYSTEM_MANAGE: "System verwalten",
     PERM_REPORTS_SEND: "Reports versenden",
     PERM_BOT_PUBLIC_VIEW: "Bot: öffentliche Befehle",

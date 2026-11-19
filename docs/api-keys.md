@@ -34,8 +34,8 @@ angelegte Keys auch dann, wenn noch ein Legacy-Env-Key gesetzt ist.
 
 ## Verwaltung über die Weboberfläche
 
-Unter **`/access` → API-Keys** (Recht `settings.manage`) lassen sich Keys
-anlegen, rotieren und löschen:
+Unter **`/access` → API-Keys** (Recht `api_keys.manage`, standardmäßig nur
+Administratoren) lassen sich Keys anlegen, rotieren und löschen:
 
 - Env-Keys erscheinen als `ENV` und sind schreibgeschützt.
 - Verwaltete Keys erscheinen als `VERWALTET`; das Secret wird beim Anlegen und

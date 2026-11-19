@@ -21,6 +21,7 @@ from shared.database import (
 )
 from shared.permissions import (
     ALL_PERMISSIONS,
+    PERM_API_KEYS_MANAGE,
     PERM_SETTINGS_MANAGE,
     PERM_SYSTEM_MANAGE,
     PERM_USERS_MANAGE,
@@ -86,6 +87,7 @@ _CRITICAL_PERMISSIONS = frozenset({
     PERM_USERS_MANAGE,
     PERM_SETTINGS_MANAGE,
     PERM_SYSTEM_MANAGE,
+    PERM_API_KEYS_MANAGE,
 })
 
 

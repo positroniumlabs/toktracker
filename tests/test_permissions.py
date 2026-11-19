@@ -21,6 +21,7 @@ from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.db.users import check_telegram_user_access, upsert_telegram_user_permission
 from shared.permissions import (
     PERM_ANALYTICS_VIEW,
+    PERM_API_KEYS_MANAGE,
     PERM_CHATINTEL_VIEW,
     PERM_CRM_EDIT,
     PERM_EXPORT_DOWNLOAD,
@@ -74,6 +75,7 @@ class TestPermissionMatrix(unittest.TestCase):
         self.assertNotIn(PERM_CRM_EDIT, perms)
         self.assertNotIn(PERM_SETTINGS_MANAGE, perms)
         self.assertNotIn(PERM_USERS_MANAGE, perms)
+        self.assertNotIn(PERM_API_KEYS_MANAGE, perms)
 
     def test_admin_has_all_permissions(self):
         for permission in (
@@ -85,9 +87,19 @@ class TestPermissionMatrix(unittest.TestCase):
             PERM_CRM_EDIT,
             PERM_SETTINGS_MANAGE,
             PERM_USERS_MANAGE,
+            PERM_API_KEYS_MANAGE,
         ):
             with self.subTest(permission=permission):
                 self.assertTrue(has_permission(_payload(ROLE_ADMIN), permission))
+
+    def test_api_keys_manage_is_critical_and_deniable(self):
+        from routers.access import _CRITICAL_PERMISSIONS
+
+        self.assertIn(PERM_API_KEYS_MANAGE, _CRITICAL_PERMISSIONS)
+        payload = _payload(ROLE_ADMIN)
+        payload["permission_denies"] = [PERM_API_KEYS_MANAGE]
+        self.assertFalse(has_permission(payload, PERM_API_KEYS_MANAGE))
+        self.assertTrue(has_permission(payload, PERM_SETTINGS_MANAGE))
 
     def test_blocked_user_has_no_permissions(self):
         self.assertEqual(permissions_for(ROLE_ADMIN, -1), frozenset())

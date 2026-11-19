@@ -165,7 +165,8 @@ Legacy-Env-Key wirken. Parser und konstantes Matching liegen in
 `configured_api_key_entries()` / `match_configured_api_key()` in
 [`shared/api_deps.py`](./shared/api_deps.py). Neue Prüfstellen müssen diese
 Helfer nutzen, nicht `config.api_key` direkt. Die Verwaltung liegt unter
-`/access` (Recht `settings.manage`) über [`routers/api_keys.py`](./routers/api_keys.py).
+`/access` (Recht `api_keys.manage`, kritisch/admin-only) über
+[`routers/api_keys.py`](./routers/api_keys.py).
 Details: [`docs/api-keys.md`](./docs/api-keys.md).
 
 ### Identität & zusätzliche APIs

@@ -19,7 +19,7 @@ from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import CHANNEL_SETTINGS_CHANGED
 from shared.database import get_settings, init_db, update_settings
-from shared.permissions import PERM_SETTINGS_MANAGE
+from shared.permissions import PERM_API_KEYS_MANAGE
 from shared.schemas import ApiKeyCreateRequest
 
 router = APIRouter()
@@ -71,13 +71,13 @@ def _validate_name(name: str) -> str:
     "/api/api-keys",
     tags=["API Keys"],
     summary="Listet Env- und verwaltete API-Keys (maskiert)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 @router.get(
     "/api/v1/api-keys",
     tags=["API Keys"],
     summary="Listet Env- und verwaltete API-Keys (maskiert)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 def api_list_api_keys() -> Dict[str, Any]:
     init_db()
@@ -105,13 +105,13 @@ def api_list_api_keys() -> Dict[str, Any]:
     "/api/api-keys",
     tags=["API Keys"],
     summary="Erzeugt einen neuen verwalteten API-Key (Secret wird einmal zurückgegeben)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 @router.post(
     "/api/v1/api-keys",
     tags=["API Keys"],
     summary="Erzeugt einen neuen verwalteten API-Key (Secret wird einmal zurückgegeben)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 def api_create_api_key(payload: ApiKeyCreateRequest) -> Dict[str, Any]:
     init_db()
@@ -138,13 +138,13 @@ def api_create_api_key(payload: ApiKeyCreateRequest) -> Dict[str, Any]:
     "/api/api-keys/{name}",
     tags=["API Keys"],
     summary="Rotiert einen verwalteten API-Key (Secret wird einmal zurückgegeben)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 @router.put(
     "/api/v1/api-keys/{name}",
     tags=["API Keys"],
     summary="Rotiert einen verwalteten API-Key (Secret wird einmal zurückgegeben)",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 def api_rotate_api_key(name: str) -> Dict[str, Any]:
     init_db()
@@ -182,13 +182,13 @@ def api_rotate_api_key(name: str) -> Dict[str, Any]:
     "/api/api-keys/{name}",
     tags=["API Keys"],
     summary="Löscht einen verwalteten API-Key",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 @router.delete(
     "/api/v1/api-keys/{name}",
     tags=["API Keys"],
     summary="Löscht einen verwalteten API-Key",
-    dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))],
+    dependencies=[Depends(require_permission(PERM_API_KEYS_MANAGE))],
 )
 def api_delete_api_key(name: str) -> Dict[str, Any]:
     init_db()
