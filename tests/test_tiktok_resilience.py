@@ -14,6 +14,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from shared.config import config
 from shared.database import (
     get_active_stream_session,
     start_stream_session,
@@ -91,11 +92,21 @@ class TestClassifyDisconnect(unittest.TestCase):
     def test_sign_cooldown_prefers_reset_time(self):
         self.assertGreaterEqual(sign_cooldown_seconds(_RateLimitError(), default=60), 110)
 
+    def test_sign_cooldown_grows_without_reset_hint(self):
+        plain = ValueError("429")
+        self.assertEqual(sign_cooldown_seconds(plain, default=60, streak=1), 60)
+        self.assertEqual(sign_cooldown_seconds(plain, default=60, streak=2), 120)
+        self.assertEqual(sign_cooldown_seconds(plain, default=60, streak=3), 240)
+
+    def test_sign_cooldown_respects_maximum(self):
+        plain = ValueError("429")
+        self.assertEqual(
+            sign_cooldown_seconds(plain, default=60, streak=10, maximum=900), 900
+        )
+
 
 class TestProxyFallback(unittest.TestCase):
     def test_ws_proxy_falls_back_to_web_proxy(self):
-        from shared.config import config
-
         with (
             patch.object(config, "tiktok_ws_proxy", None),
             patch.object(config, "tiktok_web_proxy", "http://proxy.local:8080"),
@@ -293,6 +304,59 @@ class TestSupervisorReconnect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.diag.state, "backoff")
         self.assertEqual(worker.diag.sign_rate_limited, 1)
         cooldown.assert_called_once()
+
+    async def test_rate_limit_streak_resets_after_connect(self):
+        worker = StreamerWorker(streamer_id=7, username="@rate_limit_streak")
+        self.assertEqual(worker._sign_rate_limit_streak, 0)
+
+    async def test_sign_cooldown_wait_is_staggered(self):
+        worker = StreamerWorker(streamer_id=8, username="@cooldown_stagger")
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(round(seconds, 2))
+
+        with (
+            patch("tiktok_service._sign_cooldown_remaining", return_value=0),
+            patch("tiktok_service.config.tiktok_sign_min_interval", 0),
+            patch.object(worker, "_interruptible_sleep", side_effect=fake_sleep),
+        ):
+            # Kein aktiver Cooldown -> nur das gestaffelte Ende, keine Warteschleife.
+            worker._sign_rate_limit_streak = 0
+            await worker._wait_for_sign_cooldown()
+
+        self.assertTrue(all(0 <= s <= 2.6 for s in sleeps))
+        self.assertLessEqual(len(sleeps), 1)
+
+    async def test_sign_throttle_waits_when_slot_taken(self):
+        worker = StreamerWorker(streamer_id=9, username="@cooldown_throttle")
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        with (
+            patch.object(type(config), "has_redis", property(lambda self: True)),
+            patch("tiktok_service.config.tiktok_sign_min_interval", 2.0),
+            patch("tiktok_service.get_bus") as bus,
+            patch.object(worker, "_interruptible_sleep", side_effect=fake_sleep),
+        ):
+            bus.return_value.incr_kv_sync.return_value = 2
+            await worker._throttle_sign_request()
+
+        self.assertEqual(len(sleeps), 1)
+        bus.return_value.incr_kv_sync.assert_called_once()
+
+    def test_offline_poll_respects_min_interval(self):
+        worker = StreamerWorker(streamer_id=10, username="@poll_floor")
+        with (
+            patch("tiktok_service.get_settings", return_value={"poll_interval_seconds": 15}),
+            patch("tiktok_service.config.tiktok_poll_min_interval", 180.0),
+        ):
+            delay = worker._offline_poll_seconds()
+
+        self.assertGreaterEqual(delay, 180.0 * 0.9)
+        self.assertLessEqual(delay, 180.0 * 1.1)
 
 
 class TestForceDisconnect(unittest.IsolatedAsyncioTestCase):

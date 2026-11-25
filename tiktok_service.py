@@ -181,17 +181,35 @@ def classify_disconnect(exc: BaseException) -> DisconnectReason:
     return DisconnectReason.UNKNOWN
 
 
-def sign_cooldown_seconds(exc: BaseException, default: int = 60) -> int:
-    """Ermittelt aus einer RateLimit-Exception eine sinnvolle globale Pause."""
+def sign_cooldown_seconds(
+    exc: BaseException,
+    default: int = 60,
+    streak: int = 1,
+    maximum: int = 3600,
+) -> int:
+    """Ermittelt aus einer RateLimit-Exception eine sinnvolle globale Pause.
+
+    Liefert die Sign-API keinen Hinweis auf das Reset-Fenster (`retry_after`/
+    `reset_time`), wächst die Pause mit der Anzahl aufeinanderfolgender 429er
+    (`streak`) exponentiell. So reizt eine starre 60s-Pause ein erschöpftes
+    Tageskontingent nicht dauerhaft aus.
+    """
     now = int(time.time())
-    candidates: List[int] = [max(15, int(default))]
+    maximum = max(15, int(maximum))
+    candidates: List[int] = []
+
     retry_after = int(getattr(exc, "retry_after", 0) or 0)
     reset_time = int(getattr(exc, "reset_time", 0) or 0)
     if retry_after > 0:
         candidates.append(retry_after)
     if reset_time > now:
         candidates.append(reset_time - now)
-    return max(15, min(3600, max(candidates)))
+
+    if not candidates:
+        attempt = max(1, int(streak))
+        candidates.append(int(max(15, int(default)) * (2 ** (attempt - 1))))
+
+    return min(maximum, max(15, max(candidates)))
 
 
 @dataclass(frozen=True)
@@ -532,6 +550,9 @@ def _set_sign_cooldown(seconds: int) -> None:
     if not config.has_redis:
         return
     seconds = max(15, min(3600, int(seconds)))
+    # Jitter verlängert den Cooldown leicht zufällig: kein synchroner Rückschlag.
+    jitter = max(0.0, min(1.0, float(config.tiktok_sign_cooldown_jitter)))
+    seconds = int(round(seconds * (1.0 + random.uniform(0.0, jitter))))
     try:
         get_bus().set_kv_sync(
             KEY_SIGN_RATE_LIMIT,
@@ -540,6 +561,7 @@ def _set_sign_cooldown(seconds: int) -> None:
         )
     except Exception as exc:
         logger.debug("Sign-Cooldown konnte nicht gesetzt werden: %s", exc)
+
 
 
 class StreamerWorker:
@@ -583,6 +605,7 @@ class StreamerWorker:
         self._stall_detected: bool = False
         self._live_ended: bool = False
         self._offline_checks: int = 0
+        self._sign_rate_limit_streak: int = 0
         self._recent_chat_ids: "OrderedDict[str, None]" = OrderedDict()
         self._cleanup_lock = threading.Lock()
         self._cleanup_done = False
@@ -878,6 +901,7 @@ class StreamerWorker:
             stable_reset_seconds=config.tiktok_stable_reset,
         )
         failures = 0
+        self._sign_rate_limit_streak = 0
 
         while not self._stop_event.is_set():
             await self._wait_for_sign_cooldown()
@@ -1038,14 +1062,24 @@ class StreamerWorker:
                         next_delay = self._offline_poll_seconds()
 
                 elif reason == DisconnectReason.RATE_LIMIT:
-                    cooldown = sign_cooldown_seconds(exc, config.tiktok_sign_cooldown)
+                    self._sign_rate_limit_streak += 1
+                    cooldown = sign_cooldown_seconds(
+                        exc,
+                        config.tiktok_sign_cooldown,
+                        streak=self._sign_rate_limit_streak,
+                        maximum=config.tiktok_sign_cooldown_max,
+                    )
                     _set_sign_cooldown(cooldown)
                     failures += 1
                     with self._lock:
                         self.diag.sign_rate_limited += 1
                         self.diag.reconnect_attempts = failures
                         self.diag.state = "backoff"
-                    self._log("ERROR", f"Sign-API-Rate-Limit – globaler Cooldown {cooldown}s.")
+                    self._log(
+                        "ERROR",
+                        f"Sign-API-Rate-Limit – globaler Cooldown {cooldown}s "
+                        f"(Serie: {self._sign_rate_limit_streak}).",
+                    )
                     next_delay = max(float(cooldown), policy.delay(failures))
 
                 elif reason == DisconnectReason.AUTH:
@@ -1110,14 +1144,41 @@ class StreamerWorker:
         while not self._stop_event.is_set():
             remaining = await asyncio.to_thread(_sign_cooldown_remaining)
             if remaining <= 0:
-                return
+                break
             if not logged:
                 self._log("INFO", f"Sign-API-Cooldown aktiv – warte {remaining}s...")
                 logged = True
             await self._interruptible_sleep(min(float(remaining), 15.0))
+        if self._stop_event.is_set():
+            return
+        if logged:
+            # Ende des globalen Cooldowns je Worker versetzen, damit sich die
+            # 56 Worker nicht in einer einzigen Sign-Request-Welle stapeln.
+            await self._interruptible_sleep(
+                random.uniform(0.0, max(0.0, float(config.tiktok_sign_cooldown_jitter)) * 10.0)
+            )
+        await self._throttle_sign_request()
+
+    async def _throttle_sign_request(self) -> None:
+        """Hält zwischen allen Workern einen Mindestabstand zwischen Sign-Requests ein."""
+        interval = max(0.0, float(config.tiktok_sign_min_interval))
+        if not config.has_redis or interval <= 0:
+            return
+        try:
+            slot = int(time.time() / interval)
+            key = f"{KEY_SIGN_RATE_LIMIT}:slot:{slot}"
+            count = await asyncio.to_thread(get_bus().incr_kv_sync, key, 2)
+            if int(count or 0) > 1:
+                # Slot bereits von einem anderen Worker belegt: einen Slot weiter.
+                await self._interruptible_sleep(interval * random.uniform(0.5, 1.0))
+        except Exception as exc:
+            logger.debug("Sign-Request-Throttle fehlgeschlagen: %s", exc)
 
     def _offline_poll_seconds(self) -> float:
-        base = max(15.0, float(get_settings().get("poll_interval_seconds", 45)))
+        # Untergrenze gegen Sign-API-Kontingent: ein sehr kurzes Offline-Polling
+        # würde bei vielen Streamern das Sign-Request-Limit (429) ausreizen.
+        configured = float(get_settings().get("poll_interval_seconds", 45))
+        base = max(float(config.tiktok_poll_min_interval), configured)
         return base * random.uniform(0.9, 1.1)
 
     def _schedule_retry(self, delay: float, state: str = "backoff") -> None:
@@ -1287,6 +1348,7 @@ class StreamerWorker:
                 self.diag.next_retry_at = None
                 self._connected_at_mono = time.monotonic()
                 self._offline_checks = 0
+                self._sign_rate_limit_streak = 0
                 self._stall_detected = False
                 self._live_ended = False
                 if is_new_session:

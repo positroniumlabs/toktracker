@@ -165,6 +165,20 @@ class AppConfig:
     tiktok_ws_ping_interval: float = float(os.getenv("TIKTOK_WS_PING_INTERVAL", "20"))
     tiktok_ws_ping_timeout: float = float(os.getenv("TIKTOK_WS_PING_TIMEOUT", "20"))
     tiktok_sign_cooldown: int = int(os.getenv("TIKTOK_SIGN_COOLDOWN_SECONDS", "60"))
+    # Obergrenze für den wachsenden Cooldown nach wiederholten Sign-API-429.
+    tiktok_sign_cooldown_max: int = int(os.getenv("TIKTOK_SIGN_COOLDOWN_MAX_SECONDS", "900"))
+    # Jitter-Anteil des globalen Sign-Cooldowns (0.25 = +/-25%).
+    tiktok_sign_cooldown_jitter: float = float(
+        os.getenv("TIKTOK_SIGN_COOLDOWN_JITTER", "0.25")
+    )
+    # Mehrere Worker warten nicht gleichzeitig; Abstand zwischen Sign-Requests.
+    tiktok_sign_min_interval: float = float(
+        os.getenv("TIKTOK_SIGN_MIN_INTERVAL_SECONDS", "2")
+    )
+    # Untergrenze für das Offline-Polling – schützt das Sign-API-Kontingent.
+    tiktok_poll_min_interval: float = float(
+        os.getenv("TIKTOK_POLL_MIN_INTERVAL_SECONDS", "120")
+    )
     tiktok_gift_cache_ttl: int = int(os.getenv("TIKTOK_GIFT_CACHE_TTL_SECONDS", "21600"))
     tiktok_session_grace: int = int(os.getenv("TIKTOK_SESSION_GRACE_SECONDS", "90"))
 
@@ -407,6 +421,10 @@ class AppConfig:
             "tiktok_reconnect_base": self.tiktok_reconnect_base,
             "tiktok_reconnect_max": self.tiktok_reconnect_max,
             "tiktok_session_grace": self.tiktok_session_grace,
+            "tiktok_sign_cooldown": self.tiktok_sign_cooldown,
+            "tiktok_sign_cooldown_max": self.tiktok_sign_cooldown_max,
+            "tiktok_sign_min_interval": self.tiktok_sign_min_interval,
+            "tiktok_poll_min_interval": self.tiktok_poll_min_interval,
             "live_alert_min_offline_minutes": self.live_alert_min_offline_minutes,
             "has_telegram_config": bool(self.telegram_bot_token),
             "telegram_access_mode": self.telegram_access_mode,
