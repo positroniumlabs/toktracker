@@ -7,6 +7,8 @@ services:
     container_name: toktracker_redis
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    cpus: "0.20"
+    mem_limit: 160m
     expose:
       - "6379"
     networks:
@@ -54,7 +56,9 @@ services:
       dockerfile: Dockerfile
     container_name: toktracker_app
     restart: unless-stopped
-    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "2", "--loop", "uvloop"]
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--loop", "uvloop"]
+    cpus: "0.40"
+    mem_limit: 384m
     expose:
       - "5000"
     env_file:
@@ -87,7 +91,7 @@ services:
       - toktracker_net
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/api/health"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       start_period: 15s
       retries: 3
@@ -100,10 +104,12 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
-    # Zwei Instanzen: begrenzt den Blast-Radius bei einem hängenden Worker und
-    # nutzt die bestehende Redis-Lease-Verteilung aus services/ingest/coordinator.py.
+    # Eine Instanz spart ~200 MB RAM und doppelte Coordinator-/DB-/Redis-Pools;
+    # bei Bedarf horizontal über replicas skalierbar.
     deploy:
-      replicas: 2
+      replicas: 1
+    cpus: "0.60"
+    mem_limit: 768m
     command: ["python", "-m", "services.ingest.main"]
     env_file:
       - .env
@@ -123,7 +129,7 @@ services:
       - toktracker_net
     healthcheck:
       test: ["CMD", "python", "-m", "shared.healthcheck", "ingest"]
-      interval: 20s
+      interval: 60s
       timeout: 5s
       start_period: 10s
       retries: 3
@@ -137,6 +143,8 @@ services:
       dockerfile: Dockerfile
     container_name: toktracker_bot
     restart: unless-stopped
+    cpus: "0.15"
+    mem_limit: 256m
     command: ["python", "-m", "services.bot.main"]
     env_file:
       - .env
@@ -158,7 +166,7 @@ services:
       - toktracker_net
     healthcheck:
       test: ["CMD", "python", "-m", "shared.healthcheck", "bot"]
-      interval: 20s
+      interval: 60s
       timeout: 5s
       start_period: 10s
       retries: 3
@@ -172,6 +180,8 @@ services:
       dockerfile: Dockerfile
     container_name: toktracker_scheduler
     restart: unless-stopped
+    cpus: "0.15"
+    mem_limit: 200m
     command: ["python", "-m", "services.scheduler.main"]
     env_file:
       - .env
@@ -192,7 +202,7 @@ services:
       - toktracker_net
     healthcheck:
       test: ["CMD", "python", "-m", "shared.healthcheck", "scheduler"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       start_period: 10s
       retries: 3
@@ -204,6 +214,8 @@ services:
     image: mariadb:11
     container_name: toktracker_db
     restart: unless-stopped
+    cpus: "0.50"
+    mem_limit: 1024m
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_change_me_in_production}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-toktracker}

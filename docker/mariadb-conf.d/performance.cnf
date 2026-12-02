@@ -1,6 +1,10 @@
-# MariaDB-Performance: Der Arbeits-Satz (gift_events/chat_messages/api_calls)
-# passt nicht in den 128-MB-Default. 1 GB hält die heißen Indizes/Seiten im
-# Speicher; bei weiterem Wachstum schrittweise erhöhen (Host-RAM beachten).
+# MariaDB-Performance: Optimiert für Koexistenz mit weiteren Services (z.B. Hermes)
+# auf einem 4-vCore / 8-GB-Host. 512 MB hält heiße Indizes im Speicher und
+# spart ~500+ MB RAM; trx_commit=2 senkt I/O- und CPU-Last bei Event-Inserts.
 [mysqld]
-innodb_buffer_pool_size = 1G
+innodb_buffer_pool_size = 512M
 innodb_buffer_pool_instances = 1
+innodb_flush_log_at_trx_commit = 2
+max_connections = 80
+thread_cache_size = 16
+table_open_cache = 400

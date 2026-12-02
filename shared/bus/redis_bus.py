@@ -182,6 +182,19 @@ class RedisBus(BaseBus):
         else:
             await self._async_client.set(key, value)
 
+    async def set_kv_many(self, items: Dict[str, str], ttl: Optional[int] = None) -> None:
+        if not items:
+            return
+        await self.connect()
+        assert self._async_client is not None
+        async with self._async_client.pipeline(transaction=False) as pipe:
+            for key, value in items.items():
+                if ttl:
+                    pipe.set(key, value, ex=ttl)
+                else:
+                    pipe.set(key, value)
+            await pipe.execute()
+
     def set_kv_sync(self, key: str, value: str, ttl: Optional[int] = None) -> None:
         client = self._get_sync_client()
         if ttl:
@@ -302,7 +315,7 @@ class RedisBus(BaseBus):
         async def _worker():
             while self._running:
                 try:
-                    res = await client.blpop(queue, timeout=1)
+                    res = await client.blpop(queue, timeout=5)
                     if res and len(res) == 2:
                         raw_data = res[1]
                         req = json.loads(raw_data)

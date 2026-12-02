@@ -40,6 +40,11 @@ class BaseBus(abc.ABC):
     async def set_kv(self, key: str, value: str, ttl: Optional[int] = None) -> None:
         pass
 
+    async def set_kv_many(self, items: Dict[str, str], ttl: Optional[int] = None) -> None:
+        """Schreibt mehrere KV-Einträge (Subklassen können Pipeline nutzen)."""
+        for key, value in items.items():
+            await self.set_kv(key, value, ttl=ttl)
+
     @abc.abstractmethod
     def set_kv_sync(self, key: str, value: str, ttl: Optional[int] = None) -> None:
         pass

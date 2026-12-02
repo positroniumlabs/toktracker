@@ -564,6 +564,35 @@ def _set_sign_cooldown(seconds: int) -> None:
 
 
 
+class _StopEvent(threading.Event):
+    """threading.Event, das optional ein asyncio.Event auf dem Worker-Loop weckt."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._async_event: Optional[asyncio.Event] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_async(self, loop: asyncio.AbstractEventLoop, ev: asyncio.Event) -> None:
+        self._loop = loop
+        self._async_event = ev
+        if self.is_set():
+            ev.set()
+
+    def unbind_async(self) -> None:
+        self._loop = None
+        self._async_event = None
+
+    def set(self) -> None:
+        super().set()
+        loop = self._loop
+        ev = self._async_event
+        if loop is not None and ev is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
+
+
 class StreamerWorker:
     STREAK_TIMEOUT_SECONDS = 12.0
 
@@ -581,7 +610,8 @@ class StreamerWorker:
             auto_reconnect=auto_reconnect,
             authenticated_session=config.has_tiktok_session,
         )
-        self._stop_event = threading.Event()
+        self._stop_event = _StopEvent()
+        self._async_stop_event: Optional[asyncio.Event] = None
         self._preserve_db_state = False
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
@@ -805,6 +835,8 @@ class StreamerWorker:
             with self._lock:
                 self._client = None
                 self._loop = None
+                self._async_stop_event = None
+                self._stop_event.unbind_async()
                 if self.diag.state != "stopped":
                     self.diag.state = "stopped"
             try:
@@ -894,6 +926,8 @@ class StreamerWorker:
             )
 
     async def _supervisor_loop(self) -> None:
+        self._async_stop_event = asyncio.Event()
+        self._stop_event.bind_async(asyncio.get_running_loop(), self._async_stop_event)
         policy = ReconnectPolicy(
             base_seconds=config.tiktok_reconnect_base,
             max_seconds=config.tiktok_reconnect_max,
@@ -1194,7 +1228,9 @@ class StreamerWorker:
         """Erzwingt einen Reconnect, wenn trotz offener Verbindung keine Frames mehr kommen."""
         timeout = max(30.0, float(config.tiktok_stall_timeout))
         while not self._stop_event.is_set():
-            await asyncio.sleep(5.0)
+            await self._interruptible_sleep(10.0)
+            if self._stop_event.is_set():
+                break
             with self._lock:
                 state = self.diag.state
                 last_frame = self._last_frame_mono
@@ -1238,13 +1274,24 @@ class StreamerWorker:
             pass
 
     async def _interruptible_sleep(self, seconds: float) -> None:
+        if seconds <= 0 or self._stop_event.is_set():
+            return
+        async_ev = self._async_stop_event
+        if async_ev is not None:
+            try:
+                await asyncio.wait_for(async_ev.wait(), timeout=seconds)
+            except asyncio.TimeoutError:
+                pass
+            return
         end_time = time.monotonic() + seconds
         while not self._stop_event.is_set() and time.monotonic() < end_time:
             await asyncio.sleep(min(0.5, end_time - time.monotonic()))
 
     async def _streak_watchdog_loop(self) -> None:
         while not self._stop_event.is_set():
-            await asyncio.sleep(2.0)
+            await self._interruptible_sleep(3.0)
+            if self._stop_event.is_set():
+                break
             self._flush_expired_streaks()
             self._flush_chat_buffer()
 

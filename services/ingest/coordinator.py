@@ -91,10 +91,10 @@ class IngestCoordinator:
         while self._running:
             try:
                 hb_key = f"{PREFIX_HEARTBEAT_INGEST}{self.instance_id}"
-                await self.bus.set_kv(hb_key, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ttl=15)
+                await self.bus.set_kv(hb_key, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ttl=30)
             except Exception as exc:
                 logger.debug("Fehler beim Senden des Ingest-Heartbeats: %s", exc)
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(10.0)
 
     async def _reconcile_loop(self) -> None:
         while self._running:
@@ -103,9 +103,9 @@ class IngestCoordinator:
             except Exception as exc:
                 logger.error("Fehler im Reconcile-Zyklus: %s", exc)
 
-            # Warte 5 Sekunden oder bis zum nächsten expliziten Event
+            # Warte 15 Sekunden oder bis zum nächsten expliziten Event
             try:
-                await asyncio.wait_for(self._reconcile_event.wait(), timeout=5.0)
+                await asyncio.wait_for(self._reconcile_event.wait(), timeout=15.0)
                 self._reconcile_event.clear()
             except asyncio.TimeoutError:
                 pass
@@ -129,7 +129,7 @@ class IngestCoordinator:
                 continue
 
             # Lease verlängern
-            renewed = await self.bus.renew_lease(f"{PREFIX_LEASE}{uname}", self.instance_id, ttl=30)
+            renewed = await self.bus.renew_lease(f"{PREFIX_LEASE}{uname}", self.instance_id, ttl=60)
             if not renewed:
                 logger.warning(
                     "Lease für @%s verloren -> pausiere Worker auf dieser Instanz "
@@ -157,24 +157,23 @@ class IngestCoordinator:
                 continue
 
             lease_key = f"{PREFIX_LEASE}{uname}"
-            acquired = await self.bus.acquire_lease(lease_key, self.instance_id, ttl=30)
+            acquired = await self.bus.acquire_lease(lease_key, self.instance_id, ttl=60)
             if acquired:
                 logger.info("Lease für @%s erhalten -> starte Worker auf %s", uname, self.instance_id)
                 self._my_leases.add(uname)
                 monitor_manager.start_tracking(int(s_info["id"]), uname, auto_reconnect=True)
 
     async def _telemetry_push_loop(self) -> None:
-        """Pushed alle 2 Sekunden aktuelle Snapshots aller überwachten Streamer nach Redis."""
+        """Pushed alle 5 Sekunden aktuelle Snapshots aller überwachten Streamer per Pipeline nach Redis."""
         while self._running:
             try:
+                items: Dict[str, str] = {}
                 for uname in list(self._my_leases):
                     snap = monitor_manager.get_worker_diagnostics(uname)
                     if snap:
-                        await self.bus.set_kv(
-                            f"{PREFIX_DIAG_WORKER}{uname}",
-                            json.dumps(snap, default=str),
-                            ttl=15,
-                        )
+                        items[f"{PREFIX_DIAG_WORKER}{uname}"] = json.dumps(snap, default=str)
+                if items:
+                    await self.bus.set_kv_many(items, ttl=20)
             except Exception as exc:
                 logger.debug("Fehler beim Pushen der Worker-Telemetrie: %s", exc)
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(5.0)

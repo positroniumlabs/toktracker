@@ -135,7 +135,7 @@ class MariaDBConnectionPool:
     und senkt CPU-Last von MariaDB und Python drastisch.
     """
 
-    def __init__(self, max_size: int = 25, timeout: float = 15.0):
+    def __init__(self, max_size: int = 12, timeout: float = 15.0):
         self._pool: queue.Queue[Any] = queue.Queue(maxsize=max_size)
         self._max_size = max_size
         self._timeout = timeout
@@ -216,7 +216,7 @@ def get_pool() -> MariaDBConnectionPool:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                _pool = MariaDBConnectionPool(max_size=25, timeout=15.0)
+                _pool = MariaDBConnectionPool(max_size=12, timeout=15.0)
     return _pool
 
 
