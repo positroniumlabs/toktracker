@@ -763,6 +763,7 @@ class TelegramBotService:
         # Locks sind an den laufenden Event-Loop gebunden; ein Neustart des
         # Bots darf keinen Lock aus einem geschlossenen Loop wiederverwenden.
         self._collage_lock = None
+        self._live_alert_lock = None
 
     # =================================================================
     # TELEGRAM ADMIN-PANEL AUTHENTIFIZIERUNG (OTP + 1-KLICK FREIGABE)
@@ -800,12 +801,17 @@ class TelegramBotService:
         self,
         identifier_hint: Optional[str] = None,
         client_info: str = "Web-Browser",
+        challenge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Erzeugt eine Login-Challenge und sendet den 6-stelligen Einmal-Code sowie
         einen Inline-Freigabe-Button an die hinterlegten Admin-Telegram-Chats.
+
+        Mit `challenge` wird eine bereits im Redis-Store angelegte Challenge
+        wiederverwendet (Challenge-ID + Code), statt eine zweite anzulegen.
         """
-        challenge = admin_auth_manager.create_challenge(client_info=client_info)
+        if challenge is None:
+            challenge = admin_auth_manager.create_challenge(client_info=client_info)
         cid = challenge["challenge_id"]
         code = challenge["code"]
 
@@ -947,22 +953,11 @@ class TelegramBotService:
             return
 
         tg_user = update.effective_user
-        access = await asyncio.to_thread(
-            check_telegram_user_access,
-            int(tg_user.id),
-            tg_user.username or "",
-            tg_user.first_name or "",
+        access = await self._resolve_access(
+            tg_user,
             int(update.effective_chat.id) if update.effective_chat else int(tg_user.id),
-            "",
         )
-
-        access_perms = permissions_for(
-            normalize_role(access.get("role")),
-            1 if access.get("allowed") else 0,
-            access.get("permission_grants") or (),
-            access.get("permission_denies") or (),
-        )
-        if not access.get("allowed") or PERM_BOT_ADMIN_LOGIN not in access_perms:
+        if not access.get("allowed") or PERM_BOT_ADMIN_LOGIN not in access["permissions"]:
             await query.answer("⛔ Nur Administratoren dürfen Logins freigeben.", show_alert=True)
             return
 
@@ -1008,6 +1003,37 @@ class TelegramBotService:
             return False
         return update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
 
+    async def _resolve_access(
+        self,
+        tg_user: Any,
+        chat_id: int,
+        chat_title: str = "",
+    ) -> Dict[str, Any]:
+        """Loest Whitelist-Zugriff, Rolle und effektive Rechte eines Telegram-Nutzers auf.
+
+        Zentraler Helfer fuer Command- und Callback-Handler: Das Ergebnis enthaelt
+        neben den Feldern aus check_telegram_user_access() die normalisierte Rolle
+        ("role") und die effektiven Rechte ("permissions") als Set.
+        """
+        access = await asyncio.to_thread(
+            check_telegram_user_access,
+            int(tg_user.id),
+            tg_user.username or "",
+            tg_user.first_name or "",
+            int(chat_id),
+            chat_title or "",
+        )
+        access["role"] = normalize_role(access.get("role"))
+        access["permissions"] = set(
+            permissions_for(
+                access["role"],
+                1 if access.get("allowed") else 0,
+                access.get("permission_grants") or (),
+                access.get("permission_denies") or (),
+            )
+        )
+        return access
+
     async def _authorize(
         self,
         update: Update,
@@ -1020,14 +1046,7 @@ class TelegramBotService:
 
         tg_user = update.effective_user
         tg_chat = update.effective_chat
-        access = await asyncio.to_thread(
-            check_telegram_user_access,
-            int(tg_user.id),
-            tg_user.username or "",
-            tg_user.first_name or "",
-            int(tg_chat.id),
-            tg_chat.title or "",
-        )
+        access = await self._resolve_access(tg_user, int(tg_chat.id), tg_chat.title or "")
 
         uname_display = (
             f"@{tg_user.username}"
@@ -1065,16 +1084,6 @@ class TelegramBotService:
                 parse_mode=ParseMode.HTML,
             )
             return None
-
-        access["role"] = normalize_role(access.get("role"))
-        access["permissions"] = set(
-            permissions_for(
-                access["role"],
-                1 if access["allowed"] else 0,
-                access.get("permission_grants") or (),
-                access.get("permission_denies") or (),
-            )
-        )
 
         if require_admin and not access["is_admin"]:
             self._log(
@@ -1398,14 +1407,7 @@ class TelegramBotService:
             return
         tg_user = update.effective_user
         tg_chat = update.effective_chat
-        access = await asyncio.to_thread(
-            check_telegram_user_access,
-            int(tg_user.id),
-            tg_user.username or "",
-            tg_user.first_name or "",
-            int(tg_chat.id),
-            tg_chat.title or "",
-        )
+        access = await self._resolve_access(tg_user, int(tg_chat.id), tg_chat.title or "")
         role_display = (
             role_label(access.get("role"))
             if access["allowed"]
@@ -3651,11 +3653,8 @@ class TelegramBotService:
             return
 
         tg_user = update.effective_user
-        access = await asyncio.to_thread(
-            check_telegram_user_access,
-            int(tg_user.id),
-            tg_user.username or "",
-            tg_user.first_name or "",
+        access = await self._resolve_access(
+            tg_user,
             int(update.effective_chat.id) if update.effective_chat else int(tg_user.id),
             update.effective_chat.title if update.effective_chat else "",
         )
@@ -3668,15 +3667,8 @@ class TelegramBotService:
         action = parts[0]
         val = parts[1] if len(parts) > 1 else ""
 
-        access_role = normalize_role(access.get("role"))
-        access_perms = set(
-            permissions_for(
-                access_role,
-                1 if access.get("allowed") else 0,
-                access.get("permission_grants") or (),
-                access.get("permission_denies") or (),
-            )
-        )
+        access_role = access["role"]
+        access_perms = access["permissions"]
 
         async def _deny_permission(permission: str) -> None:
             await query.answer(
@@ -3996,13 +3988,13 @@ class TelegramBotService:
             return
         if not await self._authorize(update, require_permission=PERM_BOT_SYSTEM_VIEW):
             return
-        diag = monitor_manager.get_all_diagnostics()
+        diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
         workers = diag.get("workers", [])
         lines = [
             bf.header(9, "⚙️ SYSTEM-STATUS"),
             bf.kv_table(
                 [
-                    ("MODUS", get_telegram_access_mode().upper()),
+                    ("MODUS", (await asyncio.to_thread(get_telegram_access_mode)).upper()),
                     ("WORKER", str(diag["workers_running"])),
                     ("VERBUNDEN", str(diag["workers_connected"])),
                 ]
@@ -4020,7 +4012,7 @@ class TelegramBotService:
         try:
             from system_service import get_system_health
 
-            h = get_system_health()
+            h = await asyncio.to_thread(get_system_health)
             d = h.get("host", {}).get("disk", {})
             m = h.get("host", {}).get("memory", {})
             c = h.get("host", {}).get("cpu", {})

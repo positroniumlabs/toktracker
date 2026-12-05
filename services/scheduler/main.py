@@ -58,19 +58,32 @@ async def main():
             pass
 
     # Leader Lock
+    leader = True
     if config.has_redis:
         acquired = await bus.acquire_lease(LOCK_SCHEDULER, instance_id, ttl_seconds=15)
         while not acquired and not stop_event.is_set():
             logger.info("Eine andere Scheduler-Instanz hält das Leader-Lock. Warte...")
             await asyncio.sleep(5.0)
             acquired = await bus.acquire_lease(LOCK_SCHEDULER, instance_id, ttl_seconds=15)
+        if not acquired:
+            logger.info("Shutdown in der Lock-Wartephase – beende ohne Job-Start.")
+            return
 
     # 1. Heartbeat Loop
     async def _heartbeat_loop():
+        nonlocal leader
         while not stop_event.is_set():
             try:
                 if config.has_redis:
-                    await bus.renew_lease(LOCK_SCHEDULER, instance_id, ttl_seconds=15)
+                    # Renew leader lock; bei Verlust geordnet beenden, damit
+                    # nie zwei Scheduler-Instanzen Jobs ausfuehren.
+                    if not await bus.renew_lease(LOCK_SCHEDULER, instance_id, ttl_seconds=15):
+                        logger.error(
+                            "Leader-Lock verloren – eine andere Scheduler-Instanz hat übernommen. Beende geordnet..."
+                        )
+                        leader = False
+                        stop_event.set()
+                        break
                     await bus.set_kv(KEY_HEARTBEAT_SCHEDULER, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ttl=15)
             except Exception as exc:
                 logger.debug("Heartbeat Fehler im Scheduler: %s", exc)
@@ -204,7 +217,7 @@ async def main():
     t5.cancel()
     t6.cancel()
 
-    if config.has_redis:
+    if config.has_redis and leader:
         await bus.release_lease(LOCK_SCHEDULER, instance_id)
         await bus.delete_kv(KEY_HEARTBEAT_SCHEDULER)
 

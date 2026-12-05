@@ -48,12 +48,16 @@ async def main():
             pass
 
     # Leader Lock (stellt sicher, dass nur 1 Bot-Instanz Telegram Updates pollt)
+    leader = True
     if config.has_redis:
         acquired = await bus.acquire_lease(LOCK_BOT, instance_id, ttl_seconds=15)
         while not acquired and not stop_event.is_set():
             logger.info("Eine andere Bot-Instanz hält bereits das Leader-Lock. Warte...")
             await asyncio.sleep(5.0)
             acquired = await bus.acquire_lease(LOCK_BOT, instance_id, ttl_seconds=15)
+        if not acquired:
+            logger.info("Shutdown in der Lock-Wartephase – beende ohne Bot-Start.")
+            return
 
     # Bot starten
     await telegram_bot_service.start()
@@ -65,9 +69,16 @@ async def main():
         if action == "send_login_challenge":
             identifier_hint = payload.get("identifier_hint")
             client_info = payload.get("client_info", "Web-Browser")
+            challenge = None
+            if payload.get("challenge_id") and payload.get("code"):
+                # Die Challenge wurde bereits im API-Container angelegt und liegt
+                # im geteilten Redis-Store. Erneutes Anlegen wuerde eine verwaiste
+                # zweite Challenge hinterlassen.
+                challenge = {"challenge_id": payload["challenge_id"], "code": payload["code"]}
             return await telegram_bot_service.send_admin_login_challenge(
                 identifier_hint=identifier_hint,
                 client_info=client_info,
+                challenge=challenge,
             )
         elif action == "send_report_now":
             chat_id = payload.get("chat_id")
@@ -80,11 +91,19 @@ async def main():
 
     # Telemetrie & Heartbeat Loop
     async def _telemetry_loop():
+        nonlocal leader
         while not stop_event.is_set():
             try:
                 if config.has_redis:
-                    # Renew leader lock
-                    await bus.renew_lease(LOCK_BOT, instance_id, ttl_seconds=15)
+                    # Renew leader lock; bei Verlust geordnet beenden, damit
+                    # nie zwei Bot-Instanzen gleichzeitig Updates pollen.
+                    if not await bus.renew_lease(LOCK_BOT, instance_id, ttl_seconds=15):
+                        logger.error(
+                            "Leader-Lock verloren – eine andere Bot-Instanz hat übernommen. Beende geordnet..."
+                        )
+                        leader = False
+                        stop_event.set()
+                        break
                     await bus.set_kv(KEY_HEARTBEAT_BOT, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ttl=15)
 
                     diag = telegram_bot_service.get_diagnostics()
@@ -99,7 +118,7 @@ async def main():
     telemetry_task.cancel()
 
     await telegram_bot_service.stop()
-    if config.has_redis:
+    if config.has_redis and leader:
         await bus.release_lease(LOCK_BOT, instance_id)
         await bus.delete_kv(KEY_HEARTBEAT_BOT)
 

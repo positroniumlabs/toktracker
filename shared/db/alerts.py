@@ -19,54 +19,42 @@ def add_streamer_alert(
     created_by_telegram_id: Optional[int] = None,
     created_by_username: str = "",
 ) -> Dict[str, Any]:
-    """Legt ein Alert-Abo an oder aktualisiert ein bestehendes."""
+    """Legt ein Alert-Abo an oder reaktiviert ein bestehendes (atomar)."""
     now = datetime.now().isoformat(timespec="seconds")
     with get_db() as conn:
-        existing = conn.execute(
-            "SELECT * FROM streamer_alerts WHERE streamer_id = ? AND chat_id = ?",
-            (int(streamer_id), int(chat_id)),
-        ).fetchone()
-
-        if existing:
-            conn.execute(
-                """
-                UPDATE streamer_alerts
-                SET chat_title = ?,
-                    created_by_telegram_id = ?,
-                    created_by_username = ?,
-                    enabled = 1
-                WHERE id = ?
-                """,
-                (
-                    chat_title or existing["chat_title"] or "",
-                    created_by_telegram_id,
-                    created_by_username or existing["created_by_username"] or "",
-                    existing["id"],
-                ),
+        # Atomarer Upsert: SELECT-then-INSERT hätte eine Race zwischen zwei
+        # gleichzeitigen Anfragen (Duplicate-Key-Fehler). Ein leerer neuer
+        # chat_title/Ersteller ueberschreibt keine bestehenden Werte.
+        conn.execute(
+            """
+            INSERT INTO streamer_alerts (
+                streamer_id, chat_id, chat_title, created_by_telegram_id,
+                created_by_username, enabled, created_at
             )
-            row_id = existing["id"]
-        else:
-            cur = conn.execute(
-                """
-                INSERT INTO streamer_alerts (
-                    streamer_id, chat_id, chat_title, created_by_telegram_id,
-                    created_by_username, enabled, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    int(streamer_id),
-                    int(chat_id),
-                    chat_title or "",
-                    created_by_telegram_id,
-                    created_by_username or "",
-                    now,
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+            ON DUPLICATE KEY UPDATE
+                chat_title = COALESCE(NULLIF(VALUES(chat_title), ''), streamer_alerts.chat_title),
+                created_by_telegram_id = COALESCE(
+                    VALUES(created_by_telegram_id), streamer_alerts.created_by_telegram_id
                 ),
-            )
-            row_id = cur.lastrowid
+                created_by_username = COALESCE(
+                    NULLIF(VALUES(created_by_username), ''), streamer_alerts.created_by_username
+                ),
+                enabled = 1
+            """,
+            (
+                int(streamer_id),
+                int(chat_id),
+                chat_title or "",
+                created_by_telegram_id,
+                created_by_username or "",
+                now,
+            ),
+        )
 
         row = conn.execute(
-            "SELECT * FROM streamer_alerts WHERE id = ?", (row_id,)
+            "SELECT * FROM streamer_alerts WHERE streamer_id = ? AND chat_id = ?",
+            (int(streamer_id), int(chat_id)),
         ).fetchone()
         return dict(row)
 
