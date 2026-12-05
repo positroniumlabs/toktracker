@@ -40,7 +40,7 @@ jobs:
 
     env:
       # Aktiviert die Redis-Pfade (Bus, Leases, Rate-Limits) in der Testsuite.
-      TOKTRACKER_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      TOKTRACKER_TEST_REDIS_URL: redis://127.0.0.1:6379/15
       # MariaDB ist die einzige Engine; die Suite legt pro Lauf eine eigene
       # Test-Datenbank an (tests/_bootstrap.py) und droppt sie wieder.
       MYSQL_HOST: 127.0.0.1
@@ -81,3 +81,20 @@ jobs:
 
       - name: Tests
         run: pytest
+
+  docker-build:
+    name: Docker Image bauen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Produktions-Image bauen
+        run: docker build -t toktracker:ci .
+
+      - name: Compose-Datei validieren
+        env:
+          MYSQL_ROOT_PASSWORD: ci-dummy
+          MYSQL_PASSWORD: ci-dummy
+          DOMAIN_NAME: ci.invalid
+          SSL_EMAIL: ci@invalid
+        run: docker compose config -q

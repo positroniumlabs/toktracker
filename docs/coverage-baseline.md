@@ -1,7 +1,9 @@
 # Coverage-Baseline
 
-Stand: 2026-11-16, nach dem Router-Split (`routers/revenue.py`, `exports.py`,
-`system.py`, `access.py`).
+Stand: 2026-12-05, nach dem Branch-Überholbau (Auth-/Async-Härtung in `app.py`,
+Bot-Korrektheits-Fixes, Loyalty-Snapshots, atomare Alerts-Upserts) inklusive
+der neuen Router `routers/alerts.py` und `routers/api_keys.py` sowie
+`shared/db/alerts.py`.
 
 ## Aufruf
 
@@ -18,24 +20,26 @@ pytest --cov=shared --cov=app --cov=routers \
 
 | Modul | Statements | Coverage | Einordnung |
 | :--- | ---: | ---: | :--- |
-| `shared/access_gate.py` | 25 | 100 % | vollständig |
-| `shared/api_deps.py` | 67 | 94 % | neu, Auth-Pfade gut abgedeckt |
-| `shared/permissions.py` | 131 | 84 % | Matrix + Overrides getestet |
-| `shared/db/analytics.py` | 407 | 85 % | Kernaggregate getestet |
-| `shared/db/groups.py` | 158 | 85 % | Gruppen-Scope getestet |
-| `routers/exports.py` | 50 | 94 % | CSV-Pfade getestet |
+| `shared/db/alerts.py` | 33 | 100 % | Atomares Upsert inklusive getestet |
+| `routers/alerts.py` | 35 | 100 % | komplett |
+| `routers/api_keys.py` | 105 | 91 % | Schreib-Lock-/Mask-Pfade getestet |
+| `shared/permissions.py` | 133 | 84 % | Matrix + Overrides getestet |
+| `shared/api_deps.py` | 67 | 94 % | Session-Revocation-Refresh getestet |
+| `shared/auth_store.py` | 251 | 56 % | OTP-Zählpfade getestet, Rest-Handler offen |
+| `shared/db/analytics.py` | 587 | 87 % | Kernaggregate + Rollup-Gate getestet |
+| `shared/db/schema.py` | 175 | 84 % | DDL über Test-Bootstrap mit drin |
+| `shared/db/_base.py` | 158 | 77 % | Cutoff-/Paramstyle-Pfade getestet |
+| `app.py` | 1251 | 57 % | Legacy-Shell, sinkt mit jedem Router |
+| `routers/exports.py` | 75 | 85 % | CSV-Limits/-Header getestet |
 | `routers/access.py` | 81 | 78 % | Rechte-Endpunkte getestet |
-| `routers/revenue.py` | 37 | 32 % | Zuordnung/Bearbeitung ungetestet |
-| `routers/system.py` | 67 | 42 % | Demo-Endpunkte ungetestet |
-| `app.py` | 1219 | 56 % | Legacy-Shell, sinkt mit jedem Router |
-| `shared/db/_base.py` | 179 | 45 % | Pool-Pfade brauchen einen Stub-Test |
+| `routers/system.py` | 39 | 64 % | Demo-Endpunkte ungetestet |
+| `routers/revenue.py` | 43 | 44 % | Zuordnung/Bearbeitung ungetestet |
 | `shared/db/battles.py` | 283 | 43 % | Detail-/Timeline-Abfragen offen |
-| `shared/db/schema.py` | 197 | 42 % | DDL läuft nur beim Bootstrap |
-| `shared/db/donors.py` | 360 | 19 % | CRM, Whale-Alerts, Loyalty |
-| `shared/db/chat.py` | 228 | 19 % | Chat-Intelligence-Abfragen |
-| `telegram_service.py` | 1825 | 22 % | **größte Lücke** |
-| `tiktok_service.py` | 1545 | 31 % | **zweitgrößte Lücke** |
-| **Gesamt** | **9888** | **50 %** | |
+| `shared/db/donors.py` | 386 | 25 % | CRM, Whale-Alerts, Loyalty-Compute offen |
+| `shared/db/chat.py` | 229 | 19 % | Chat-Intelligence-Abfragen |
+| `telegram_service.py` | 1998 | 25 % | **größte Lücke** |
+| `tiktok_service.py` | 1641 | 33 % | **zweitgrößte Lücke** |
+| **Gesamt** | **11351** | **58 %** | |
 
 Die Vermutung aus der Codebasis-Prüfung bestätigt sich: Die beiden
 Monolith-Dateien mit dem meisten Code haben die niedrigste Abdeckung.
@@ -55,5 +59,5 @@ Monolith-Dateien mit dem meisten Code haben die niedrigste Abdeckung.
 5. **`shared/db/_base.py`**: Verbindungsaufbau/Paramstyle-Bindung als Unit-Test.
 
 Nicht sinnvoll ist es, die Coverage-Zahl um ihrer selbst willen zu heben:
-Die 50 % enthalten viele Admin-/Legacy-Pfade, die nur mit erhöhtem
+Die 58 % enthalten viele Admin-/Legacy-Pfade, die nur mit erhöhtem
 Fixture-Aufwand erreichbar wären.

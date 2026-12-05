@@ -127,14 +127,17 @@ def _drop_stale_test_databases(keep: str) -> None:
         conn = _connect()
         try:
             with conn.cursor() as cur:
+                # PyMySQL nutzt pyformat-Platzhalter ("%s"), nicht "?";
+                # ein falscher Platzhalter macht den Aufraeum-Scan still leer.
                 cur.execute(
-                    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE ?",
+                    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE %s",
                     (f"{TEST_DB_PREFIX}%",),
                 )
                 names = [row[0] for row in cur.fetchall()]
         finally:
             conn.close()
-    except Exception:
+    except Exception as exc:
+        print(f"[bootstrap] Aufräum-Scan verwaister Test-DBs fehlgeschlagen: {exc}", file=sys.stderr)
         return
 
     for name in names:
@@ -147,8 +150,8 @@ def _drop_stale_test_databases(keep: str) -> None:
             continue
         try:
             _execute(f"DROP DATABASE IF EXISTS `{name}`")
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[bootstrap] Verwaiste Test-DB '{name}' konnte nicht gedroppt werden: {exc}", file=sys.stderr)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -182,8 +185,8 @@ def _drop_test_database(name: str) -> None:
         return
     try:
         _execute(f"DROP DATABASE IF EXISTS `{name}`")
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[bootstrap] Test-DB '{name}' konnte nicht gedroppt werden: {exc}", file=sys.stderr)
 
 
 def _require_test_database_name(name: str) -> None:

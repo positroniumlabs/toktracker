@@ -21,12 +21,11 @@ WORKDIR /app
 
 # 3. System-Abhängigkeiten installieren
 # - curl: Für den Docker HEALTHCHECK
-# - gcc, libffi-dev, libssl-dev: Für kryptografische Python-Pakete (cryptography)
+# Alle Python-Pakete in requirements.txt liefern Manylinux-Wheels (inkl.
+# cryptography) - eine Build-Toolchain (gcc/libffi/libssl) wird nicht benötigt
+# und vergrößert das Image nur.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    gcc \
-    libffi-dev \
-    libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # 4. Dedizierten System-Benutzer anlegen (Security Best Practice: Kein Root-Betrieb)
@@ -53,4 +52,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -f http://127.0.0.1:5000/api/health || exit 1
 
 # 10. Startbefehl: Uvicorn für TokTracker API & Dashboard mit uvloop
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "2", "--loop", "uvloop"]
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--loop", "uvloop"]

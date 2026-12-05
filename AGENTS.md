@@ -59,7 +59,7 @@ Dieses Dokument dient KI-Agenten und Entwicklern als schneller, präziser Leitfa
 | :--- | :--- |
 | [`shared/`](./shared) | **Monorepo Shared Package**: Beinhaltet `config.py`, `schemas.py`, `contracts.py`, `auth_store.py`, `api_deps.py` (FastAPI-Auth-Dependencies), `monitor_client.py`, `bot_client.py`, `privacy.py`, `ratelimit.py`, die Chart-Renderer (`widget_chart.py`, `chart_image.py`, `chart_views.py`), die Produktversion (`version.py`, Single Source of Truth) sowie die Bus-Abstraktionen (`shared/bus/redis_bus.py`, `memory_bus.py`). |
 | [`shared/db/`](./shared/db) | **Datenbank-Paket**: `_base` (Pool, MariaDB-Verbindung, `get_db`), `schema`, `settings`, `users`, `streamers`, `groups`, `gifts`, `battles`, `donors`, `analytics`, `chat`, `web_analytics`. [`shared/database.py`](./shared/database.py) ist nur noch Re-Export-Fassade. |
-| [`services/api/`](./services/api) / [`app.py`](./app.py) | **Web-Dashboard & REST-API Service (FastAPI)**. Verwaltet Web-Routen (`/`, `/panel`, `/public`, `/login`, `/admin`), REST-API (`/api/*`), Auth und CSV-Exporte. Läuft in Produktion mit 2 Uvicorn-Workern und `uvloop`. |
+| [`services/api/`](./services/api) / [`app.py`](./app.py) | **Web-Dashboard & REST-API Service (FastAPI)**. Verwaltet Web-Routen (`/`, `/panel`, `/public`, `/login`, `/admin`), REST-API (`/api/*`), Auth und CSV-Exporte. Läuft in Produktion mit 1 Uvicorn-Worker und `uvloop` (siehe `command:` in `docker-compose.yml`). |
 | [`routers/`](./routers) | **Ausgelagerte FastAPI-Router**: `revenue`, `exports`, `system`, `access`. Sie werden in `app.py` per `include_router` registriert; Pfade und Berechtigungen bleiben unverändert. Neue fachliche Schnitte gehören hierher, nicht in `app.py`. |
 | [`services/ingest/`](./services/ingest) | **TikTokLive Ingest Worker**. Beinhaltet `coordinator.py` und `main.py`. Überwacht TikTokLive-Streams horizontal skalierbar über Redis-Leases (`tt:lease:*`) mit automatischem Reconcile & Failover. |
 | [`services/bot/`](./services/bot) | **Telegram-Bot Service**. Läuft als geschütztes Singleton mit Leader-Lock (`tt:lock:bot:leader`). Reagiert auf Bot-Befehle und verarbeitet RPC-Anfragen (z.B. Login-Codes an Admins senden) via Redis. |
@@ -266,7 +266,7 @@ Beachte bei Änderungen an der Codebasis zwingend folgende Regeln:
 
 3. **API & Schemas**:
    - Neue Request/Response-Objekte in [`schemas.py`](./schemas.py) definieren.
-   - API-Endpunkte in [`app.py`](./app.py) immer mit Dependency `verify_admin_or_api_key` absichern, es sei denn, sie sind explizit öffentlich (wie `/public` oder `/api/auth/*`).
+   - API-Endpunkte in [`app.py`](./app.py) mit `require_permission(<capability>)` aus der Rechte-Matrix ([`shared/permissions.py`](./shared/permissions.py)) absichern, es sei denn, sie sind explizit öffentlich (wie `/public` oder `/api/auth/*`). `verify_admin_or_api_key` bleibt bewusster Admin-only-Fallback und ist kein Standard-Schutzmechanismus mehr.
    - Abwärtskompatibilität: Viele Endpunkte sind sowohl unter `/api/...` als auch `/api/v1/...` registriert. Neue fachliche Endpunkte erhalten ebenfalls einen `/api/v1`-Alias; Auth-, Mini-App- und Public-Pfade bleiben unversioniert.
 
 4. **Fehlertoleranz**:

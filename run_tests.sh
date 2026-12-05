@@ -30,5 +30,5 @@ echo "🚀 Starte Tests..."
 docker exec \
     -e PYTHONPATH=/app \
     -e TOKTRACKER_PROJECT_ROOT=/app \
-    -e TOKTRACKER_TEST_REDIS_URL="${TOKTRACKER_TEST_REDIS_URL:-redis://redis:6379/0}" \
+    -e TOKTRACKER_TEST_REDIS_URL="${TOKTRACKER_TEST_REDIS_URL:-redis://redis:6379/15}" \
     "$CONTAINER_NAME" python "$TMP_DIR/run_tests.py"

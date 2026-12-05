@@ -1,5 +1,5 @@
 # TokTracker - Laufzeit-Abhängigkeiten
-# Gepinnt am 2026-11-16 (getestet mit Python 3.11, SQLite + MariaDB 11.8).
+# Gepinnt am 2026-11-16 (getestet mit Python 3.11, MariaDB 11.8).
 # Update-Prozess: neue Version im Container testen -> hier nachziehen -> CI grün -> deployen.
 fastapi==0.163.1
 uvicorn[standard]==0.54.0
