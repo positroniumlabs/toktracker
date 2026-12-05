@@ -104,5 +104,22 @@ class TestSessionTokens(unittest.TestCase):
             config.session_secret = original
 
 
+class TestFallbackBruteforceLock(unittest.TestCase):
+    """Der Fallback-Loop (ohne challenge_id) muss Fehlversuche zaehlen."""
+
+    def test_fallback_attempts_lock_challenges(self):
+        challenge = admin_auth_manager.create_challenge(client_info="unittest")
+        for _ in range(admin_auth_manager.MAX_CODE_ATTEMPTS):
+            # Kein challenge_id -> Fallback-Pfad gegen alle offenen Challenges
+            self.assertIsNone(admin_auth_manager.verify_code("000000"))
+        self.assertEqual(admin_auth_manager.poll_challenge(challenge["challenge_id"])["status"], "locked")
+
+    def test_fallback_correct_code_still_works(self):
+        challenge = admin_auth_manager.create_challenge(client_info="unittest")
+        label = admin_auth_manager.verify_code(challenge["code"])
+        self.assertIsNotNone(label)
+        self.assertEqual(admin_auth_manager.poll_challenge(challenge["challenge_id"])["status"], "consumed")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,7 @@ from shared.bus import get_bus
 from shared.config import config
 from shared.db._base import _get_period_cutoff, get_db
 from shared.db.groups import get_group_streamer_ids, get_streamer_group
-from shared.db.settings import get_settings
+from shared.db.settings import get_settings, mask_secret_settings
 from shared.db.users import list_telegram_users
 
 _overview_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -468,7 +468,7 @@ def get_dashboard_overview(
             recent_gifts.append(gd)
 
     res = {
-        "settings": cfg,
+        "settings": mask_secret_settings(cfg),
         "period": period,
         "group_id": group_id,
         "selected_group": get_streamer_group(group_id) if group_id else None,

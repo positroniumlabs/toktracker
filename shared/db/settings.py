@@ -4,7 +4,7 @@ TokTracker - Key-Value-Settings inkl. 30s-Cache (Kurse, Zugriffsmodus, Banner).
 
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 try:
     import pymysql
@@ -119,3 +119,47 @@ def set_telegram_access_mode(mode: str) -> str:
         raise ValueError("Modus muss 'whitelist' oder 'public' sein.")
     update_settings({"telegram_access_mode": clean_mode})
     return clean_mode
+
+
+def transform_api_keys_entries(transform: "Callable[[str], str]") -> str:
+    """Ändert ``settings.api_keys`` atomar über alle Worker/Prozesse hinweg.
+
+    SELECT ... FOR UPDATE + Update in EINER Transaktion: das alte Muster
+    (Wert lesen, im Speicher ändern, zurückschreiben) war nur durch einen
+    prozesslokalen Lock geschützt - bei mehr als einem Uvicorn-Worker konnten
+    parallele Create/Rotate/Delete-Aufrufe sich gegenseitig Keys überschreiben
+    (letzter UPDATE gewinnt). Der Row-Lock serialisiert über Prozesse hinweg.
+    """
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT `value` FROM settings WHERE `key` = 'api_keys' FOR UPDATE"
+        ).fetchone()
+        current = str(row["value"]) if row and row["value"] else ""
+        new_value = transform(current)
+        conn.execute(
+            """
+            INSERT INTO settings (`key`, `value`) VALUES ('api_keys', ?)
+            ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)
+            """,
+            (new_value,),
+        )
+    invalidate_settings_cache()
+    return new_value
+
+
+SECRET_SETTING_KEYS = ("api_key", "api_keys")
+
+
+def mask_secret_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Kopie ohne Klartext-API-Keys - fuer Antworten an Clients.
+
+    API-Keys leben zwar in den Settings, duerfen aber nur ueber /api/api-keys
+    (maskiert, Recht api_keys.manage) sichtbar sein - nicht ueber /api/settings
+    oder Dashboard-Payloads mit schwacheren Rechten.
+    """
+    masked = dict(settings)
+    for key in SECRET_SETTING_KEYS:
+        value = masked.get(key)
+        if value:
+            masked[key] = f"*** ({len(str(value))} Zeichen, Verwaltung über /api/api-keys)"
+    return masked

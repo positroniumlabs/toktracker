@@ -8,6 +8,7 @@ unverändert; die DB-Abfragen laufen weiterhin über ``asyncio.to_thread``.
 import asyncio
 import csv
 import io
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Query
@@ -36,41 +37,72 @@ def _export_scope_clause(
 
 
 def _fetch_gift_export_rows(
-    streamer_id: Optional[int], group_id: Optional[int] = None
-) -> List[Dict[str, Any]]:
-    """Synchroner DB-Zugriff für den CSV-Export (läuft via to_thread)."""
+    streamer_id: Optional[int],
+    group_id: Optional[int] = None,
+    days: int = 0,
+    limit: int = 100_000,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Synchroner DB-Zugriff für den CSV-Export (läuft via to_thread).
+
+    Rückgabe: (Zeilen, truncated). Der Limit-Cap schützt RAM und Laufzeit
+    (früher: ungebundenes fetchall über die komplette gift_events-Tabelle,
+    zusätzlich gespiegelt in einen StringIO).
+    """
     scope_sql, scope_params = _export_scope_clause("g.streamer_id", streamer_id, group_id)
+    where_clauses = [clause for clause in scope_sql.replace("WHERE", "").strip().split(" AND ") if clause]
+    params: List[Any] = list(scope_params)
+    if days and days > 0:
+        # gift_events.created_at ist ISO-T-Format; der Cutoff muss matchen.
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+        where_clauses.append("g.created_at >= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
     with get_db() as conn:
         rows = conn.execute(
             f"""
             SELECT g.*, s.username AS streamer_username
             FROM gift_events g
             JOIN streamers s ON s.id = g.streamer_id
-            {scope_sql}
+            {where_sql}
             ORDER BY g.created_at DESC
+            LIMIT ?
             """,
-            scope_params,
+            tuple(params) + (max(1, int(limit)),),
         ).fetchall()
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    return result, len(result) >= int(limit)
 
 
 def _fetch_battle_export_rows(
-    streamer_id: Optional[int], group_id: Optional[int] = None
-) -> List[Dict[str, Any]]:
+    streamer_id: Optional[int],
+    group_id: Optional[int] = None,
+    days: int = 0,
+    limit: int = 100_000,
+) -> Tuple[List[Dict[str, Any]], bool]:
     """Synchroner DB-Zugriff für den Battle-CSV-Export (läuft via to_thread)."""
     scope_sql, scope_params = _export_scope_clause("b.streamer_id", streamer_id, group_id)
+    where_clauses = [clause for clause in scope_sql.replace("WHERE", "").strip().split(" AND ") if clause]
+    params: List[Any] = list(scope_params)
+    if days and days > 0:
+        # tiktok_battles.started_at ist ISO-T-Format.
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+        where_clauses.append("b.started_at >= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
     with get_db() as conn:
         rows = conn.execute(
             f"""
             SELECT b.*, s.username AS streamer_username
             FROM tiktok_battles b
             JOIN streamers s ON s.id = b.streamer_id
-            {scope_sql}
+            {where_sql}
             ORDER BY b.started_at DESC
+            LIMIT ?
             """,
-            scope_params,
+            tuple(params) + (max(1, int(limit)),),
         ).fetchall()
-    return [dict(r) for r in rows]
+    result = [dict(r) for r in rows]
+    return result, len(result) >= int(limit)
 
 
 @router.get("/api/export/gifts.csv", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_EXPORT_DOWNLOAD))])
@@ -78,9 +110,13 @@ def _fetch_battle_export_rows(
 async def api_export_gifts_csv(
     streamer_id: Optional[int] = Query(None),
     group_id: Optional[int] = Query(None, description="Optionale Streamer-Gruppe als Scope"),
+    days: int = Query(0, ge=0, le=3650, description="Optionales Zeitfenster in Tagen (0 = alles)"),
+    limit: int = Query(100_000, ge=1, le=500_000, description="Zeilen-Cap gegen RAM-/Laufzeitexplosion"),
 ):
     init_db()
-    rows = await asyncio.to_thread(_fetch_gift_export_rows, streamer_id, group_id)
+    rows, truncated = await asyncio.to_thread(
+        _fetch_gift_export_rows, streamer_id, group_id, days, limit
+    )
 
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";")
@@ -128,10 +164,16 @@ async def api_export_gifts_csv(
             ]
         )
 
+    headers = {
+        "Content-Disposition": "attachment; filename=toktracker_gifts_export.csv",
+        "X-Export-Rows": str(len(rows)),
+    }
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
     return Response(
         content=output.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=toktracker_gifts_export.csv"},
+        headers=headers,
     )
 
 
@@ -140,9 +182,13 @@ async def api_export_gifts_csv(
 async def api_export_battles_csv(
     streamer_id: Optional[int] = Query(None),
     group_id: Optional[int] = Query(None, description="Optionale Streamer-Gruppe als Scope"),
+    days: int = Query(0, ge=0, le=3650, description="Optionales Zeitfenster in Tagen (0 = alles)"),
+    limit: int = Query(100_000, ge=1, le=500_000, description="Zeilen-Cap gegen RAM-/Laufzeitexplosion"),
 ):
     init_db()
-    b_rows = await asyncio.to_thread(_fetch_battle_export_rows, streamer_id, group_id)
+    b_rows, truncated = await asyncio.to_thread(
+        _fetch_battle_export_rows, streamer_id, group_id, days, limit
+    )
 
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";")
@@ -210,8 +256,14 @@ async def api_export_battles_csv(
             ]
         )
 
+    headers = {
+        "Content-Disposition": "attachment; filename=tiktok_battles_export.csv",
+        "X-Export-Rows": str(len(b_rows)),
+    }
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
     return Response(
         content=output.getvalue(),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=tiktok_battles_export.csv"},
+        headers=headers,
     )

@@ -168,20 +168,31 @@ class AdminAuthManager:
         if config.admin_password and hmac.compare_digest(clean_code, config.admin_password):
             return "env_admin"
 
+        checked_ids = set()
         if challenge_id:
             ch = self._load_challenge(challenge_id)
             if ch and self._is_code_challenge_open(ch):
+                checked_ids.add(str(ch.get("challenge_id")))
                 if hmac.compare_digest(str(ch.get("code", "")), clean_code):
                     ch["status"] = "consumed"
                     self._save_challenge(ch)
                     return str(ch.get("admin_label") or "telegram_admin")
                 self._register_failed_attempt(ch)
 
+        # Fallback: Der Code kann zu einer der offenen Challenges gehören
+        # (Challenge-ID ist dem Client nicht immer bekannt). Ohne Versuchs-
+        # zaehlung waere MAX_CODE_ATTEMPTS hier wirkungslos - Brute-Force
+        # duerfte unbegrenzt gegen alle offenen Challenges raten.
         for ch in self._list_active_challenges():
-            if self._is_code_challenge_open(ch) and hmac.compare_digest(str(ch.get("code", "")), clean_code):
+            if not self._is_code_challenge_open(ch):
+                continue
+            if str(ch.get("challenge_id")) in checked_ids:
+                continue
+            if hmac.compare_digest(str(ch.get("code", "")), clean_code):
                 ch["status"] = "consumed"
                 self._save_challenge(ch)
                 return str(ch.get("admin_label") or "telegram_admin")
+            self._register_failed_attempt(ch)
 
         return None
 

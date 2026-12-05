@@ -8,8 +8,7 @@ werden für die Authentifizierung mit den Env-Keys kombiniert.
 
 import re
 import secrets
-import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -18,14 +17,13 @@ from shared.api_keys import ApiKeyEntry, parse_api_key_entries
 from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import CHANNEL_SETTINGS_CHANGED
-from shared.database import get_settings, init_db, update_settings
+from shared.database import get_settings, init_db, transform_api_keys_entries
 from shared.permissions import PERM_API_KEYS_MANAGE
 from shared.schemas import ApiKeyCreateRequest
 
 router = APIRouter()
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-_WRITE_LOCK = threading.Lock()
 
 
 def _mask(secret: str) -> str:
@@ -44,13 +42,20 @@ def _serialize_entries(entries: List[ApiKeyEntry]) -> str:
     return ",".join(f"{entry.name}:{entry.secret}" for entry in entries)
 
 
-def _save_entries(entries: List[ApiKeyEntry]) -> None:
-    update_settings({"api_keys": _serialize_entries(entries)})
+def _publish_settings_changed() -> None:
     if config.has_redis:
         try:
             get_bus().publish_sync(CHANNEL_SETTINGS_CHANGED, {"action": "settings_changed"})
         except Exception:
             pass
+
+
+class _KeyConflict(Exception):
+    """Name existiert bereits (im Transform-Kontext)."""
+
+
+class _KeyNotFound(Exception):
+    """Key existiert nicht (im Transform-Kontext)."""
 
 
 def _env_names() -> set:
@@ -117,19 +122,28 @@ def api_create_api_key(payload: ApiKeyCreateRequest) -> Dict[str, Any]:
     init_db()
     name = _validate_name(payload.name)
 
-    with _WRITE_LOCK:
-        if name in _env_names():
-            raise HTTPException(
-                status_code=409,
-                detail="Dieser Name gehört zu einem Env-Key und kann hier nicht verwendet werden.",
-            )
-        entries = _managed_entries()
-        if any(entry.name == name for entry in entries):
-            raise HTTPException(status_code=409, detail="Ein Key mit diesem Namen existiert bereits.")
+    if name in _env_names():
+        raise HTTPException(
+            status_code=409,
+            detail="Dieser Name gehört zu einem Env-Key und kann hier nicht verwendet werden.",
+        )
 
-        secret = secrets.token_urlsafe(32)
+    secret = secrets.token_urlsafe(32)
+
+    def _add(current_raw: str) -> str:
+        entries = parse_api_key_entries(current_raw, default_name="key")
+        if any(entry.name == name for entry in entries):
+            raise _KeyConflict()
         entries.append(ApiKeyEntry(name, secret))
-        _save_entries(entries)
+        return _serialize_entries(entries)
+
+    try:
+        # Row-Lock in der DB statt prozesslokalem Lock: schützt auch bei
+        # mehreren Uvicorn-Workern vor verlorenen Updates (last-write-wins).
+        transform_api_keys_entries(_add)
+    except _KeyConflict:
+        raise HTTPException(status_code=409, detail="Ein Key mit diesem Namen existiert bereits.") from None
+    _publish_settings_changed()
 
     return {"ok": True, "name": name, "secret": secret, "masked": _mask(secret)}
 
@@ -150,25 +164,30 @@ def api_rotate_api_key(name: str) -> Dict[str, Any]:
     init_db()
     clean_name = _validate_name(name)
 
-    with _WRITE_LOCK:
-        if clean_name in _env_names():
-            raise HTTPException(
-                status_code=400,
-                detail="Env-Keys können nicht über die UI rotiert werden.",
-            )
-        entries = _managed_entries()
-        updated: List[ApiKeyEntry] = []
-        new_secret: Optional[str] = None
-        for entry in entries:
-            if entry.name == clean_name:
-                new_secret = secrets.token_urlsafe(32)
-                updated.append(ApiKeyEntry(clean_name, new_secret))
-            else:
-                updated.append(entry)
+    if clean_name in _env_names():
+        raise HTTPException(
+            status_code=400,
+            detail="Env-Keys können nicht über die UI rotiert werden.",
+        )
 
-        if new_secret is None:
-            raise HTTPException(status_code=404, detail="API-Key nicht gefunden.")
-        _save_entries(updated)
+    new_secret = secrets.token_urlsafe(32)
+
+    def _rotate(current_raw: str) -> str:
+        entries = parse_api_key_entries(current_raw, default_name="key")
+        if not any(entry.name == clean_name for entry in entries):
+            raise _KeyNotFound()
+        return _serialize_entries(
+            [
+                ApiKeyEntry(clean_name, new_secret) if entry.name == clean_name else entry
+                for entry in entries
+            ]
+        )
+
+    try:
+        transform_api_keys_entries(_rotate)
+    except _KeyNotFound:
+        raise HTTPException(status_code=404, detail="API-Key nicht gefunden.") from None
+    _publish_settings_changed()
 
     return {
         "ok": True,
@@ -194,16 +213,23 @@ def api_delete_api_key(name: str) -> Dict[str, Any]:
     init_db()
     clean_name = _validate_name(name)
 
-    with _WRITE_LOCK:
-        if clean_name in _env_names():
-            raise HTTPException(
-                status_code=400,
-                detail="Env-Keys können nicht über die UI gelöscht werden.",
-            )
-        entries = _managed_entries()
+    if clean_name in _env_names():
+        raise HTTPException(
+            status_code=400,
+            detail="Env-Keys können nicht über die UI gelöscht werden.",
+        )
+
+    def _drop(current_raw: str) -> str:
+        entries = parse_api_key_entries(current_raw, default_name="key")
         kept = [entry for entry in entries if entry.name != clean_name]
         if len(kept) == len(entries):
-            raise HTTPException(status_code=404, detail="API-Key nicht gefunden.")
-        _save_entries(kept)
+            raise _KeyNotFound()
+        return _serialize_entries(kept)
+
+    try:
+        transform_api_keys_entries(_drop)
+    except _KeyNotFound:
+        raise HTTPException(status_code=404, detail="API-Key nicht gefunden.") from None
+    _publish_settings_changed()
 
     return {"ok": True, "name": clean_name}

@@ -999,7 +999,7 @@ async def admin_console(
         return RedirectResponse(url=_redirect_for_role(session_payload.get("role")), status_code=302)
 
     init_db()
-    monitor_manager.autostart_from_db()
+    await asyncio.to_thread(monitor_manager.autostart_from_db)
     return templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -1917,7 +1917,7 @@ async def api_public_battles(
         limit=limit,
         offset=offset,
     )
-    diag = monitor_manager.get_all_diagnostics()
+    diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
     overview = await asyncio.to_thread(get_dashboard_overview, period=period)
     streamer_map = {s["id"]: s for s in overview.get("streamers", [])}
     for s in overview.get("streamers", []):
@@ -2005,7 +2005,7 @@ def api_miniapp_data(period: str = Query("24h", description="today | 24h | 7d | 
     streamers.sort(key=lambda x: (not x["is_live"], -x["eur_net"], -x["total_coins"]))
 
     # 3. Live aktive Battles aus den aktiven Workern (konsolidiert)
-    diag = monitor_manager.get_all_diagnostics()
+    diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
     live_battles = consolidate_live_battles(diag.get("workers", []), streamer_map)
 
     # 4. Kürzliche Battles
@@ -2321,7 +2321,9 @@ async def api_v1_daily_report(
     only_active: bool = Query(False, description="Wenn True, nur Streamer mit Einnahmen > 0 im Zeitraum"),
 ):
     init_db()
-    report_data = generate_full_report_data(hours=hours, only_active=only_active)
+    # Report-Erzeugung aggregiert ALLE Streamer (DB) plus Redis-Diagnosen -
+    # blockierend, gehoert vom Event-Loop weg.
+    report_data = await asyncio.to_thread(generate_full_report_data, hours=hours, only_active=only_active)
     return DailyBotReportResponse(**report_data)
 
 
@@ -2406,7 +2408,7 @@ def api_overview(
         s["is_tracking_active"] = monitor_manager.is_tracking(uname)
         s["monitor_status"] = monitor_manager.get_status(uname)
         s["worker_diagnostics"] = monitor_manager.get_worker_diagnostics(uname)
-    sys_diag = monitor_manager.get_all_diagnostics()
+    sys_diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
     sys_diag["telegram_bot"] = telegram_bot_service.get_diagnostics()
     data["system"] = sys_diag
     data["gift_catalog"] = TIKTOK_GIFT_CATALOG
@@ -2870,7 +2872,7 @@ async def api_get_battles(
     offset: int = Query(0, ge=0),
 ):
     init_db()
-    monitor_manager.autostart_from_db()
+    await asyncio.to_thread(monitor_manager.autostart_from_db)
     data = await asyncio.to_thread(
         get_battles_list,
         streamer_id=streamer_id,
@@ -2882,7 +2884,7 @@ async def api_get_battles(
         offset=offset,
     )
     # Laufende Battles aus aktiven Workern erfassen (konsolidiert)
-    diag = monitor_manager.get_all_diagnostics()
+    diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
     overview = await asyncio.to_thread(get_dashboard_overview, period=period)
     streamers_summary = {s["id"]: s for s in overview.get("streamers", [])}
     for s in overview.get("streamers", []):
@@ -2902,7 +2904,7 @@ async def api_get_battle_stats(
     period: str = Query("all", description="all | today | 24h | 7d | 30d"),
 ):
     init_db()
-    monitor_manager.autostart_from_db()
+    await asyncio.to_thread(monitor_manager.autostart_from_db)
     return await asyncio.to_thread(get_battle_stats, streamer_id=streamer_id, period=period)
 
 
@@ -2919,7 +2921,7 @@ async def api_get_battle_detail(battle_id: int):
 @app.get("/api/system/status", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SYSTEM_VIEW))])
 @app.get("/api/v1/system/status", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SYSTEM_VIEW))])
 async def api_system_status():
-    diag = monitor_manager.get_all_diagnostics()
+    diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
     diag["telegram_bot"] = telegram_bot_service.get_diagnostics()
     diag["system_health"] = await asyncio.to_thread(get_system_health)
     return diag

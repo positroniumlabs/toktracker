@@ -69,14 +69,10 @@ class SettingsUpdateRequest(BaseModel):
     usd_to_eur_rate: Optional[float] = Field(None, gt=0, description="Wechselkurs USD zu EUR")
     currency_primary: Optional[str] = Field(None, description="'EUR' oder 'USD'")
     poll_interval_seconds: Optional[int] = Field(None, ge=15, description="Polling-Intervall in Sekunden für Offline-Streamer")
-    api_key: Optional[str] = Field(
-        None,
-        description="Optionaler Einzel-API-Key (Legacy) für externe Bot-Zugriffe (leer = deaktiviert)",
-    )
-    api_keys: Optional[str] = Field(
-        None,
-        description="Mehrere benannte API-Keys als 'name:key,name2:key2' (hat Vorrang vor api_key)",
-    )
+    # Bewusst KEINE api_key/api_keys-Felder: API-Keys werden ausschließlich
+    # über /api/api-keys verwaltet (Recht api_keys.manage). Über /api/settings
+    # könnten sie sonst mit dem schwächeren settings.manage geschrieben und
+    # im Klartext gelesen werden.
     telegram_access_mode: Optional[str] = Field(
         None,
         description="Telegram-Bot Zugriffsmodus: 'whitelist' (nur freigeschaltete Personen) oder 'public' (alle Nutzer)",

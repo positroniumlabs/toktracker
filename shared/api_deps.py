@@ -72,6 +72,16 @@ def enrich_session_permissions(payload: Optional[Dict[str, Any]]) -> Optional[Di
             overrides = get_telegram_user_permission_overrides(int(user_row["id"]))
             grants = list(overrides.get("grants") or [])
             denies = list(overrides.get("denies") or [])
+            # Session-Revocation: Rolle und Sperrstatus sind im Token eingefroren
+            # (HMAC ohne Server-State). Eine Sperrung oder Rollen-Aenderung in
+            # /access muss aber ohne erneuten Login greifen - deshalb werden
+            # beide pro Request aus der DB nachgeladen.
+            # NUR fuer telegram_id-basierte Sessions: OTP-Sessions tragen als
+            # `sub` das Label des *freigebenden* Admins; ein Refresh wuerde dem
+            # Login-Nutzer deren Rechte geben.
+            if payload.get("telegram_id"):
+                payload["role"] = normalize_role(user_row.get("role"))
+                payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
     except Exception as exc:  # pragma: no cover - DB-Ausfall darf Login nicht blockieren
         logger.debug("Persönliche Rechte konnten nicht geladen werden: %s", exc)
 

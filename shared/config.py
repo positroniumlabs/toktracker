@@ -131,7 +131,10 @@ class AppConfig:
     # Sicherheits-Härtung (WP 1): Cookie-Flags, Proxy-Vertrauen, API-Doku, API-Key per Query
     session_cookie_secure: str = os.getenv("SESSION_COOKIE_SECURE", "auto").strip().lower()
     trust_proxy_headers: bool = _env_bool("TRUST_PROXY_HEADERS", True)
-    allow_api_key_query: bool = _env_bool("ALLOW_API_KEY_QUERY", True)
+    # Fail-closed: Keys in URLs landen in Proxy-/Access-Logs, Browser-Historie
+    # und Referrern. Header (X-API-Key) ist der Standardweg; Query-Keys sind
+    # bewusster Opt-in.
+    allow_api_key_query: bool = _env_bool("ALLOW_API_KEY_QUERY", False)
     enable_api_docs: bool = _env_bool("ENABLE_API_DOCS", False)
 
     # API-Call-Analytics (Tabelle api_calls): Batching ist immer aktiv,

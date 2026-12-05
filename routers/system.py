@@ -15,6 +15,7 @@ from shared.database import (
     clear_demo_data,
     get_settings,
     init_db,
+    mask_secret_settings,
     seed_demo_data,
     update_settings,
 )
@@ -29,7 +30,9 @@ router = APIRouter()
 @router.get("/api/v1/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
 def api_get_settings():
     init_db()
-    return get_settings()
+    # API-Keys niemals im Klartext: Verwaltung ausschliesslich ueber
+    # /api/api-keys (maskiert, Recht api_keys.manage).
+    return mask_secret_settings(get_settings())
 
 
 @router.post("/api/settings", tags=["System & Workers"], dependencies=[Depends(require_permission(PERM_SETTINGS_MANAGE))])
@@ -42,7 +45,7 @@ def api_update_settings(payload: SettingsUpdateRequest):
             get_bus().publish_sync(CHANNEL_SETTINGS_CHANGED, {"action": "settings_changed"})
         except Exception:
             pass
-    return {"ok": True, "settings": updated}
+    return {"ok": True, "settings": mask_secret_settings(updated)}
 
 
 @router.post("/api/demo/seed", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_SYSTEM_MANAGE))])

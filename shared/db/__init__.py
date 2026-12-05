@@ -151,7 +151,9 @@ from shared.db.settings import (  # noqa: F401
     get_settings,
     get_telegram_access_mode,
     invalidate_settings_cache,
+    mask_secret_settings,
     set_telegram_access_mode,
+    transform_api_keys_entries,
     update_settings,
 )
 from shared.db.streamers import (  # noqa: F401
@@ -222,6 +224,8 @@ __all__ = [
     "invalidate_settings_cache",
     "get_settings",
     "update_settings",
+    "mask_secret_settings",
+    "transform_api_keys_entries",
     "get_telegram_access_mode",
     "set_telegram_access_mode",
     "_db_init_lock",
