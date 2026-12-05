@@ -2,6 +2,7 @@
 TokTracker - Streamer-Stammdaten, Runtime-Status und Stream-Sessions.
 """
 
+import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -15,7 +16,7 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     PYMYSQL_AVAILABLE = False
 
 
-from shared.db._base import _get_period_cutoff, get_db
+from shared.db._base import _get_period_cutoff, get_db, is_transient_db_error
 from shared.db.gifts import record_gift_event
 from shared.db.rollups import rebuild_gift_rollups
 from shared.db.settings import get_settings
@@ -131,6 +132,49 @@ def upsert_streamer(
 
 
 def update_streamer_runtime_state(
+    username: str,
+    is_live: Optional[bool] = None,
+    is_tracking: Optional[bool] = None,
+    auto_monitor: Optional[bool] = None,
+    room_id: Optional[str] = None,
+    display_name: Optional[str] = None,
+    avatar_url: Optional[str] = None,
+    follower_count: Optional[int] = None,
+    current_viewers: Optional[int] = None,
+    last_error: Optional[str] = None,
+) -> None:
+    """Aktualisiert Laufzeit-Status; transient fehlgeschlagene Versuche werden wiederholt.
+
+    Parallele Worker-Threads (Gift-Commits, Supervisor-Loop) schreiben
+    dieselbe Streamer-Zeile; InnoDB kann dabei mit 1020/1205/1213 abbrechen.
+    Ohne Retry wuerde z.B. der Supervisor-Loop des Workers absterben.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            _update_streamer_runtime_state_once(
+                username=username,
+                is_live=is_live,
+                is_tracking=is_tracking,
+                auto_monitor=auto_monitor,
+                room_id=room_id,
+                display_name=display_name,
+                avatar_url=avatar_url,
+                follower_count=follower_count,
+                current_viewers=current_viewers,
+                last_error=last_error,
+            )
+            return
+        except Exception as exc:
+            last_exc = exc
+            if not is_transient_db_error(exc) or attempt == 2:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _update_streamer_runtime_state_once(
     username: str,
     is_live: Optional[bool] = None,
     is_tracking: Optional[bool] = None,

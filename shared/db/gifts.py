@@ -2,6 +2,7 @@
 TokTracker - Erfassung einzelner Geschenk-Events inkl. Währungsumrechnung.
 """
 
+import time
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
@@ -15,7 +16,7 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     PYMYSQL_AVAILABLE = False
 
 
-from shared.db._base import get_db
+from shared.db._base import get_db, is_transient_db_error
 from shared.db.revenue import get_revenue_profile_for_streamer
 from shared.revenue import compute_gift_revenue, normalize_profile
 
@@ -180,6 +181,64 @@ def _update_gift_rollups(
 
 
 def record_gift_event(
+    streamer_id: int,
+    sender_username: str,
+    gift_name: str,
+    diamond_count: int,
+    repeat_count: int = 1,
+    sender_nickname: Optional[str] = None,
+    sender_user_id: str = "",
+    is_super_fan: bool = False,
+    gift_id: int = 0,
+    gift_icon_url: str = "",
+    combo_count: int = 1,
+    group_id: str = "",
+    room_fan_tickets: int = 0,
+    event_uid: Optional[str] = None,
+    session_id: Optional[int] = None,
+    source: str = "tiktoklive",
+    created_at: Optional[str] = None,
+    revenue_profile: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Persistiert ein Geschenk; wiederholt transient fehlgeschlagene Versuche.
+
+    Parallele Commits desselben Workers koennen auf InnoDB-Seite mit 1020
+    ("Record has changed") oder 1205/1213 abbrechen - ein frischer
+    Transaktionsversuch loest das. Ohne Retry gingen Live-Geschenke verloren.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            return _record_gift_event_once(
+                streamer_id=streamer_id,
+                sender_username=sender_username,
+                gift_name=gift_name,
+                diamond_count=diamond_count,
+                repeat_count=repeat_count,
+                sender_nickname=sender_nickname,
+                sender_user_id=sender_user_id,
+                is_super_fan=is_super_fan,
+                gift_id=gift_id,
+                gift_icon_url=gift_icon_url,
+                combo_count=combo_count,
+                group_id=group_id,
+                room_fan_tickets=room_fan_tickets,
+                event_uid=event_uid,
+                session_id=session_id,
+                source=source,
+                created_at=created_at,
+                revenue_profile=revenue_profile,
+            )
+        except Exception as exc:
+            last_exc = exc
+            if not is_transient_db_error(exc) or attempt == 2:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _record_gift_event_once(
     streamer_id: int,
     sender_username: str,
     gift_name: str,

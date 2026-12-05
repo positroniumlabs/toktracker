@@ -17,6 +17,7 @@ from shared.db._base import (  # noqa: F401
     _pool_lock,
     get_db,
     get_pool,
+    is_transient_db_error,
 )
 from shared.db.alerts import (  # noqa: F401
     add_streamer_alert,
@@ -90,6 +91,7 @@ from shared.db.donors import (  # noqa: F401
     toggle_donor_vip,
 )
 from shared.db.gifts import (  # noqa: F401
+    _record_gift_event_once,
     _update_gift_rollups,
     record_gift_event,
 )
@@ -157,6 +159,7 @@ from shared.db.settings import (  # noqa: F401
     update_settings,
 )
 from shared.db.streamers import (  # noqa: F401
+    _update_streamer_runtime_state_once,
     clear_demo_data,
     delete_streamer,
     end_stream_session,
@@ -210,6 +213,7 @@ __all__ = [
     "_open_connection",
     "get_db",
     "_get_period_cutoff",
+    "is_transient_db_error",
     "_cutoff_clause",
     "_redis_analytics_get",
     "_redis_analytics_set",
@@ -251,6 +255,7 @@ __all__ = [
     "get_auto_monitor_streamers",
     "upsert_streamer",
     "update_streamer_runtime_state",
+    "_update_streamer_runtime_state_once",
     "start_stream_session",
     "update_stream_session_metrics",
     "end_stream_session",
@@ -261,6 +266,7 @@ __all__ = [
     "get_all_streamers_summary",
     "list_streamers_for_picker",
     "get_live_streamers",
+    "_record_gift_event_once",
     "record_gift_event",
     "MAX_GROUP_NAME_LENGTH",
     "MAX_GROUP_DESCRIPTION_LENGTH",

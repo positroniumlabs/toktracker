@@ -244,6 +244,20 @@ def _open_connection(include_db: bool = True) -> Any:
     return conn
 
 
+# InnoDB-Fehler, die durch einen Neustart der Transaktion aufloesbar sind:
+# 1020 = "Record has changed since last read" (Optimistic Concurrency in
+#        REPEATABLE READ, z.B. bei parallelen Worker-Threads auf denselben
+#        Zeilen), 1205 = Lock-Wait-Timeout, 1213 = Deadlock. MariaDB fordert
+#        bei 1020/1213 das Neustarten der Transaktion explizit an.
+_TRANSIENT_DB_ERROR_CODES = frozenset({1020, 1205, 1213})
+
+
+def is_transient_db_error(exc: Exception) -> bool:
+    """True, wenn der DB-Fehler durch einen Transaktions-Neustart loesbar ist."""
+    code = getattr(exc, "args", (None,))[0]
+    return isinstance(code, int) and code in _TRANSIENT_DB_ERROR_CODES
+
+
 @contextmanager
 def get_db() -> Generator[Any, None, None]:
     """
