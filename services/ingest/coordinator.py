@@ -57,8 +57,11 @@ class IngestCoordinator:
         logger.info("Stoppe IngestCoordinator (%s)...", self.instance_id)
         self._running = False
 
-        # Alle lokalen Worker mit preserve_db_state=True stoppen
-        monitor_manager.stop_all()
+        # Alle lokalen Worker mit preserve_db_state=True stoppen. stop_all()
+        # joint die Worker-Threads (bis zu 15s je Worker, parallelisiert) -
+        # blockierender Aufruf, gehoert nicht auf den Coordinator-Loop
+        # (dort laufen Heartbeat und Lease-Renewal mit).
+        stop_task = asyncio.create_task(asyncio.to_thread(monitor_manager.stop_all))
 
         # Eigene Leases in Redis sofort freigeben, damit andere Instanzen direkt übernehmen
         for uname in list(self._my_leases):
@@ -67,6 +70,13 @@ class IngestCoordinator:
             except Exception:
                 pass
         self._my_leases.clear()
+
+        # Worker-Stop abwarten (parallelisiert; liegt gut innerhalb der
+        # stop_grace_period der Compose).
+        try:
+            await stop_task
+        except Exception as exc:
+            logger.warning("Fehler beim parallelen Worker-Stopp: %s", exc)
 
         # Heartbeat löschen
         try:
@@ -82,7 +92,7 @@ class IngestCoordinator:
         action = msg.get("action")
         if action == "stop_all":
             logger.info("stop_all Signal empfangen – stoppe alle Worker...")
-            monitor_manager.stop_all()
+            await asyncio.to_thread(monitor_manager.stop_all)
             for uname in list(self._my_leases):
                 await self.bus.release_lease(f"{PREFIX_LEASE}{uname}", self.instance_id)
             self._my_leases.clear()
@@ -123,7 +133,9 @@ class IngestCoordinator:
             if uname not in desired_map:
                 # Streamer wurde deaktiviert -> Worker stoppen und Lease freigeben
                 logger.info("Streamer @%s nicht mehr in DB aktiv -> stoppe Worker", uname)
-                monitor_manager.stop_tracking(uname)
+                # stop_tracking joint den Worker-Thread (bis 15s) und schreibt
+                # in die DB - blockierend, deshalb vom Loop entkoppelt.
+                await asyncio.to_thread(monitor_manager.stop_tracking, uname)
                 await self.bus.release_lease(f"{PREFIX_LEASE}{uname}", self.instance_id)
                 self._my_leases.remove(uname)
                 continue
@@ -136,7 +148,7 @@ class IngestCoordinator:
                     "(Session/auto_monitor bleiben erhalten)",
                     uname,
                 )
-                monitor_manager.pause_tracking(uname)
+                await asyncio.to_thread(monitor_manager.pause_tracking, uname)
                 self._my_leases.remove(uname)
 
         # 3. Aktive Ingest-Instanzen ermitteln für Fair-Sharing
@@ -149,7 +161,12 @@ class IngestCoordinator:
             if uname in self._my_leases:
                 # Prüfen, ob lokaler Worker noch lebt
                 if not monitor_manager.is_tracking(uname):
-                    monitor_manager.start_tracking(int(s_info["id"]), uname, auto_reconnect=True)
+                    await asyncio.to_thread(
+                        monitor_manager.start_tracking,
+                        int(s_info["id"]),
+                        uname,
+                        auto_reconnect=True,
+                    )
                 continue
 
             if len(self._my_leases) >= fair_share:
@@ -161,7 +178,12 @@ class IngestCoordinator:
             if acquired:
                 logger.info("Lease für @%s erhalten -> starte Worker auf %s", uname, self.instance_id)
                 self._my_leases.add(uname)
-                monitor_manager.start_tracking(int(s_info["id"]), uname, auto_reconnect=True)
+                await asyncio.to_thread(
+                    monitor_manager.start_tracking,
+                    int(s_info["id"]),
+                    uname,
+                    auto_reconnect=True,
+                )
 
     async def _telemetry_push_loop(self) -> None:
         """Pushed alle 5 Sekunden aktuelle Snapshots aller überwachten Streamer per Pipeline nach Redis."""

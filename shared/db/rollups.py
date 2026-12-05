@@ -132,10 +132,15 @@ def rebuild_period_caches() -> None:
 
     Diese kleinen Tabellen machen die Top-Gifter- und Unique-Gifter-Abfragen
     für die Gesamtansicht (<100 ms) unabhängig von der Anzahl der Sender-Tage.
+
+    atomarität: DELETE+INSERT statt TRUNCATE — TRUNCATE committet in MariaDB
+    implizit und ließ bei einem Absturz mittendrin halbgefüllte Caches mit
+    aktivem Rollup-Gate zurück. Ein fehlgeschlagener Rebuild rollt jetzt
+    komplett zurück; Leser sehen bis zum Commit den alten Stand (MVCC).
     """
     with get_db() as conn:
-        conn.execute("TRUNCATE TABLE gift_sender_top")
-        conn.execute("TRUNCATE TABLE gift_period_stats")
+        conn.execute("DELETE FROM gift_sender_top")
+        conn.execute("DELETE FROM gift_period_stats")
         for period, where_sql in _PERIOD_FILTERS:
             conn.execute(
                 f"""

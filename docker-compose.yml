@@ -1,14 +1,24 @@
+# Log-Rotation fuer alle Services (json-file waechst sonst bis die Partition voll ist).
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   # ============================================================================
   # 1. Redis Message-Bus & Shared State (Microservices IPC & Leases)
   # ============================================================================
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: toktracker_redis
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
     cpus: "0.20"
     mem_limit: 160m
+    logging: *default-logging
+    labels:
+      - autoheal=true
     expose:
       - "6379"
     networks:
@@ -28,6 +38,7 @@ services:
     image: tecnativa/docker-socket-proxy:0.2
     container_name: toktracker_socket_proxy
     restart: unless-stopped
+    logging: *default-logging
     environment:
       - CONTAINERS=1
       - SYSTEM=1
@@ -59,6 +70,10 @@ services:
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--loop", "uvloop"]
     cpus: "0.40"
     mem_limit: 384m
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    stop_grace_period: 20s
     expose:
       - "5000"
     env_file:
@@ -92,7 +107,7 @@ services:
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/api/health"]
       interval: 60s
-      timeout: 5s
+      timeout: 10s
       start_period: 15s
       retries: 3
 
@@ -110,6 +125,13 @@ services:
       replicas: 1
     cpus: "0.60"
     mem_limit: 768m
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    # Geordneter Worker-Shutdown (Thread-Joins) braucht mehr als die Docker-
+    # Default-Grace von 10s, sonst killt Docker mitten im Cleanup und die
+    # Redis-Leases blockieren bis zum TTL-Ablauf.
+    stop_grace_period: 30s
     command: ["python", "-m", "services.ingest.main"]
     env_file:
       - .env
@@ -130,8 +152,8 @@ services:
     healthcheck:
       test: ["CMD", "python", "-m", "shared.healthcheck", "ingest"]
       interval: 60s
-      timeout: 5s
-      start_period: 10s
+      timeout: 10s
+      start_period: 30s
       retries: 3
 
   # ============================================================================
@@ -145,6 +167,10 @@ services:
     restart: unless-stopped
     cpus: "0.15"
     mem_limit: 256m
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    stop_grace_period: 20s
     command: ["python", "-m", "services.bot.main"]
     env_file:
       - .env
@@ -165,10 +191,13 @@ services:
     networks:
       - toktracker_net
     healthcheck:
+      # Der Check startet einen Python-Interpreter; bei cpus=0.15 dauert das
+      # inkl. Imports deutlich laenger als 5s (gemessen ~15-20s) - Docker darf
+      # ihn deshalb nicht vorzeitig abwrgen.
       test: ["CMD", "python", "-m", "shared.healthcheck", "bot"]
       interval: 60s
-      timeout: 5s
-      start_period: 10s
+      timeout: 30s
+      start_period: 30s
       retries: 3
 
   # ============================================================================
@@ -182,6 +211,10 @@ services:
     restart: unless-stopped
     cpus: "0.15"
     mem_limit: 200m
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    stop_grace_period: 15s
     command: ["python", "-m", "services.scheduler.main"]
     env_file:
       - .env
@@ -201,26 +234,33 @@ services:
     networks:
       - toktracker_net
     healthcheck:
+      # Siehe bot: Python-Start + Imports bei cpus=0.15 braucht >5s.
       test: ["CMD", "python", "-m", "shared.healthcheck", "scheduler"]
       interval: 60s
-      timeout: 5s
-      start_period: 10s
+      timeout: 30s
+      start_period: 30s
       retries: 3
 
   # ============================================================================
   # 6. MariaDB Datenbank (Produktion)
   # ============================================================================
   db:
-    image: mariadb:11
+    image: mariadb:11.8
     container_name: toktracker_db
     restart: unless-stopped
     cpus: "0.50"
     mem_limit: 1024m
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    stop_grace_period: 60s
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_change_me_in_production}
+      # Fail-fast statt stiller Default-Passwörter: Ohne .env startet der
+      # Stack gar nicht, statt mit bekannten Credentials hochzufahren.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD fehlt - .env pruefen}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-toktracker}
       MYSQL_USER: ${MYSQL_USER:-toktracker_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-user_change_me_in_production}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD fehlt - .env pruefen}
       TZ: ${APP_TIMEZONE:-Europe/Berlin}
     volumes:
       - mariadb_data:/var/lib/mysql
@@ -237,12 +277,63 @@ services:
       retries: 5
 
   # ============================================================================
+  # 6b. DB Backup (periodische konsistente Dumps ins db_backups-Volume)
+  # ============================================================================
+  db-backup:
+    image: mariadb:11.8
+    container_name: toktracker_db_backup
+    restart: unless-stopped
+    cpus: "0.10"
+    mem_limit: 192m
+    logging: *default-logging
+    stop_grace_period: 30s
+    entrypoint: ["bash", "/opt/db-backup.sh"]
+    environment:
+      MYSQL_PWD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD fehlt - .env pruefen}
+      MYSQL_HOST: db
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-toktracker}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./docker/backup/db-backup.sh:/opt/db-backup.sh:ro
+      - db_backups:/backup
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - toktracker_net
+
+  # ============================================================================
+  # 6c. Autoheal (startet als unhealthy markierte Container neu)
+  # Docker-Restart-Policies greifen nur bei Prozess-Exit, nicht bei
+  # unhealthy - ohne Autoheal bleibt ein haengender Dienst einfach rot.
+  # Opt-in pro Service ueber das Label `autoheal=true`.
+  # ============================================================================
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    container_name: toktracker_autoheal
+    restart: unless-stopped
+    cpus: "0.10"
+    mem_limit: 64m
+    logging: *default-logging
+    environment:
+      - AUTOHEAL_CONTAINER_LABEL=autoheal
+      # Keine Schwemme: max. ein Neustart alle 30s pro Container-Flut
+      - AUTOHEAL_INTERVAL=30
+      - AUTOHEAL_START_PERIOD=60
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - toktracker_net
+
+  # ============================================================================
   # 7. Nginx Reverse Proxy (Öffentlich erreichbar über Port 80 & 443)
   # ============================================================================
   nginx-proxy:
-    image: nginxproxy/nginx-proxy:alpine
+    image: nginxproxy/nginx-proxy:1.11-alpine
     container_name: toktracker_nginx
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
@@ -261,9 +352,10 @@ services:
   # 8. Positronium /track Gateway (https://positronium.dev/track)
   # ============================================================================
   positronium-track:
-    image: nginx:alpine
+    image: nginx:1.31-alpine
     container_name: toktracker_positronium_track
     restart: unless-stopped
+    logging: *default-logging
     volumes:
       - ./nginx/positronium-track.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
@@ -281,9 +373,10 @@ services:
   # 9. Let's Encrypt SSL Companion (Automatisches Zertifikat & Auto-Renewal)
   # ============================================================================
   acme-companion:
-    image: nginxproxy/acme-companion:latest
+    image: nginxproxy/acme-companion:2.8.0
     container_name: toktracker_ssl
     restart: unless-stopped
+    logging: *default-logging
     volumes_from:
       - nginx-proxy
     volumes:
@@ -304,6 +397,8 @@ networks:
 
 volumes:
   mariadb_data:
+    driver: local
+  db_backups:
     driver: local
   certs:
     driver: local

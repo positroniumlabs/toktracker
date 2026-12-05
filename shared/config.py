@@ -104,6 +104,10 @@ class AppConfig:
     mysql_user: str = os.getenv("MYSQL_USER", "root").strip()
     mysql_password: str = os.getenv("MYSQL_PASSWORD", "")
     mysql_database: str = os.getenv("MYSQL_DATABASE", "toktracker").strip()
+    # Connection-Pool pro Prozess. Jede gepoolte Verbindung zählt serverseitig
+    # gegen max_connections (App 1-2 Worker + Ingest + Bot + Scheduler).
+    db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "12"))
+    db_pool_timeout: float = float(os.getenv("DB_POOL_TIMEOUT", "15.0"))
 
     # API-Sicherheit & Admin-Session-Signierung
     api_key: str = os.getenv("TIKTOK_API_KEY", "").strip()

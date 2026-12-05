@@ -61,7 +61,7 @@ def record_battle_start(
                 partner_active = conn.execute(
                     """
                     SELECT battle_id FROM tiktok_battles
-                    WHERE LOWER(opponent_username) = ? AND status = 'active'
+                    WHERE opponent_username = ? AND status = 'active'
                     ORDER BY id DESC LIMIT 1
                     """,
                     (my_uname,),
@@ -451,10 +451,10 @@ def get_battles_list(
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
         where_clauses.append(
-            "(LOWER(b.opponent_username) LIKE ? OR LOWER(b.opponent_display_name) LIKE ? "
-            "OR LOWER(b.teammate_username) LIKE ? OR LOWER(b.teammate_display_name) LIKE ? "
-            "OR LOWER(b.opponent2_username) LIKE ? OR LOWER(b.opponent2_display_name) LIKE ? "
-            "OR LOWER(b.opponent3_username) LIKE ? OR LOWER(b.opponent3_display_name) LIKE ?)"
+            "(b.opponent_username LIKE ? OR b.opponent_display_name LIKE ? "
+            "OR b.teammate_username LIKE ? OR b.teammate_display_name LIKE ? "
+            "OR b.opponent2_username LIKE ? OR b.opponent2_display_name LIKE ? "
+            "OR b.opponent3_username LIKE ? OR b.opponent3_display_name LIKE ?)"
         )
         params.extend([term, term, term, term, term, term, term, term])
 
@@ -527,7 +527,7 @@ def get_battles_list(
                             SELECT b.*, s.username AS streamer_username, s.display_name AS streamer_display_name, s.avatar_url AS streamer_avatar_url
                             FROM tiktok_battles b
                             JOIN streamers s ON s.id = b.streamer_id
-                            WHERE b.streamer_id = ? AND LOWER(b.opponent_username) = ? AND b.id != ?
+                            WHERE b.streamer_id = ? AND b.opponent_username = ? AND b.id != ?
                               AND b.started_at >= ? AND b.started_at <= ?
                             ORDER BY b.id DESC LIMIT 1
                             """,

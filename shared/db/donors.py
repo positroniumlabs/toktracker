@@ -57,7 +57,7 @@ def get_known_donor_tiers() -> Dict[str, str]:
             """
             SELECT LOWER(sender_username) AS uname, SUM(total_coins) AS coins
             FROM gift_events
-            GROUP BY LOWER(sender_username)
+            GROUP BY sender_username
             HAVING coins >= 500
             """
         ).fetchall()
@@ -70,6 +70,10 @@ def get_known_donor_tiers() -> Dict[str, str]:
                 result[u] = t
         return result
 
+
+# Cap gegen unbeschranktes Wachstum: Cache-Keys enthalten Suche/Offset,
+# jede individuelle Suche erzeugt einen eigenen Eintrag.
+_RADAR_CACHE_MAX_ENTRIES = 64
 
 _radar_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
@@ -86,7 +90,7 @@ _loyalty_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _loyalty_cache_lock = threading.Lock()
 
 
-_LOYALTY_CACHE_TTL = 10.0
+_LOYALTY_CACHE_TTL = 60.0
 
 
 def invalidate_radar_cache() -> None:
@@ -132,7 +136,7 @@ def get_donor_radar_data(
 
     if search:
         search_pattern = f"%{search.strip().lower()}%"
-        where_clauses.append("(LOWER(g.sender_username) LIKE ? OR LOWER(g.sender_nickname) LIKE ?)")
+        where_clauses.append("(g.sender_username LIKE ? OR g.sender_nickname LIKE ?)")
         params.extend([search_pattern, search_pattern])
 
     where_sql = " AND ".join(where_clauses)
@@ -171,9 +175,9 @@ def get_donor_radar_data(
         MAX(c.tags) AS tags,
         MAX(c.notes) AS notes
     FROM gift_events g
-    LEFT JOIN donor_crm c ON LOWER(c.username) = LOWER(g.sender_username)
+    LEFT JOIN donor_crm c ON c.username = g.sender_username
     WHERE {where_sql}
-    GROUP BY LOWER(g.sender_username)
+    GROUP BY g.sender_username
     {having_sql}
     ORDER BY total_coins DESC
     LIMIT ? OFFSET ?
@@ -217,7 +221,7 @@ def get_donor_radar_data(
                 COUNT(DISTINCT g.streamer_id) as s_count
             FROM gift_events g
             WHERE {where_sql}
-            GROUP BY LOWER(g.sender_username)
+            GROUP BY g.sender_username
         ) sub
         """
         kpi_row = conn.execute(kpis_query, params).fetchone()
@@ -259,6 +263,11 @@ def get_donor_radar_data(
             "streamers": [dict(s) for s in streamers],
         }
         with _radar_cache_lock:
+            if len(_radar_cache) >= _RADAR_CACHE_MAX_ENTRIES:
+                # Aeltesten Eintrag verdraengen (Radar-Eintraege tragen ihren
+                # Zugriffszeitpunkt im Tupel).
+                oldest_key = min(_radar_cache, key=lambda k: _radar_cache[k][0])
+                _radar_cache.pop(oldest_key, None)
             _radar_cache[cache_key] = (now, result)
         return copy.deepcopy(result)
 
@@ -288,14 +297,14 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 MIN(created_at) as first_seen,
                 MAX(created_at) as last_seen
             FROM gift_events
-            WHERE LOWER(sender_username) = ?
+            WHERE sender_username = ?
             """,
             (clean_uname,),
         ).fetchone()
 
         if not main_row or not main_row["total_coins"]:
             chat_user_row = conn.execute(
-                "SELECT username, nickname, avatar_url FROM chat_messages WHERE LOWER(username) = ? LIMIT 1",
+                "SELECT username, nickname, avatar_url FROM chat_messages WHERE username = ? LIMIT 1",
                 (clean_uname,),
             ).fetchone()
             if not chat_user_row:
@@ -319,7 +328,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
         else:
             coins = int(main_row["total_coins"] or 0)
             avatar_row = conn.execute(
-                "SELECT avatar_url FROM chat_messages WHERE LOWER(username) = ? AND avatar_url != '' ORDER BY id DESC LIMIT 1",
+                "SELECT avatar_url FROM chat_messages WHERE username = ? AND avatar_url != '' ORDER BY id DESC LIMIT 1",
                 (clean_uname,),
             ).fetchone()
             avatar_url = avatar_row["avatar_url"] if avatar_row else ""
@@ -354,7 +363,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 MAX(g.created_at) as last_gift_at
             FROM gift_events g
             JOIN streamers s ON s.id = g.streamer_id
-            WHERE LOWER(g.sender_username) = ?
+            WHERE g.sender_username = ?
             GROUP BY g.streamer_id, s.username, s.display_name, s.avatar_url
             ORDER BY coins_given DESC
             """,
@@ -375,7 +384,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 SUM(repeat_count) as total_sent,
                 SUM(total_coins) as total_coins
             FROM gift_events
-            WHERE LOWER(sender_username) = ?
+            WHERE sender_username = ?
             GROUP BY gift_name, gift_icon_url
             ORDER BY total_coins DESC
             LIMIT 6
@@ -392,7 +401,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 s.username as streamer_username, s.display_name as streamer_display_name
             FROM chat_messages c
             JOIN streamers s ON s.id = c.streamer_id
-            WHERE LOWER(c.username) = ?
+            WHERE c.username = ?
             ORDER BY c.id DESC
             LIMIT 25
             """,
@@ -469,7 +478,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 SUM(g.total_coins) as coins
             FROM gift_events g
             JOIN streamers s ON s.id = g.streamer_id
-            WHERE LOWER(g.sender_username) = ?
+            WHERE g.sender_username = ?
             GROUP BY g.streamer_id, period_slot
             """,
             (cutoff_14d, clean_uname),
@@ -532,7 +541,7 @@ def get_donor_crm(username: str) -> Dict[str, Any]:
             """
             SELECT id, username, is_vip, tags, notes, created_at, updated_at
             FROM donor_crm
-            WHERE LOWER(username) = ?
+            WHERE username = ?
             """,
             (clean_uname,),
         ).fetchone()
@@ -583,7 +592,7 @@ def save_donor_crm(
 
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT id, is_vip, tags, notes FROM donor_crm WHERE LOWER(username) = ?",
+            "SELECT id, is_vip, tags, notes FROM donor_crm WHERE username = ?",
             (clean_uname,),
         ).fetchone()
 
@@ -643,19 +652,32 @@ def get_recent_whale_gifts(
         COALESCE(c.tags, '') as tags
     FROM gift_events g
     JOIN streamers s ON s.id = g.streamer_id
-    LEFT JOIN donor_crm c ON LOWER(c.username) = LOWER(g.sender_username)
+    LEFT JOIN donor_crm c ON c.username = g.sender_username
     WHERE g.total_coins >= ?
     """
     params: List[Any] = [min_coins]
     if streamer_id is not None:
+        # Ohne Pinning waelte der Optimizer hier einen Streamer-getriebenen
+        # Join mit temporary+filesort; der Rueckwaerts-PK-Scan terminiert beim
+        # Initial-Load nach wenigen Whale-Treffern.
         query += " AND g.streamer_id = ?"
         params.append(streamer_id)
-    if after_id is not None:
-        query += " AND g.id > ? ORDER BY g.id ASC LIMIT ?"
-        params.extend([after_id, max(1, min(limit, 100))])
+        if after_id is not None:
+            query += " AND g.id > ? ORDER BY g.id ASC LIMIT ?"
+            params.extend([after_id, max(1, min(limit, 100))])
+        else:
+            query += " ORDER BY g.id DESC LIMIT ?"
+            params.append(max(1, min(limit, 100)))
     else:
-        query += " ORDER BY g.id DESC LIMIT ?"
-        params.append(max(1, min(limit, 100)))
+        query = query.replace(
+            "FROM gift_events g\n", "FROM gift_events g FORCE INDEX (PRIMARY)\n"
+        )
+        if after_id is not None:
+            query += " AND g.id > ? ORDER BY g.id ASC LIMIT ?"
+            params.extend([after_id, max(1, min(limit, 100))])
+        else:
+            query += " ORDER BY g.id DESC LIMIT ?"
+            params.append(max(1, min(limit, 100)))
 
     with get_db() as conn:
         rows = conn.execute(query, params).fetchall()
@@ -675,6 +697,17 @@ def get_recent_whale_gifts(
         return alerts
 
 
+# Fenster, die der Scheduler vorberechnet (UI-Auswahl + fixer min_coins-Default).
+LOYALTY_SNAPSHOT_MIN_COINS = 50
+LOYALTY_SNAPSHOT_WINDOWS = (1, 3, 7, 14, 30)
+# Scheduler aktualisiert alle 30 min; 45 min Frische deckt einen verpassten Lauf ab.
+LOYALTY_SNAPSHOT_MAX_AGE_SECONDS = 45 * 60
+
+
+def _loyalty_snapshot_key(days_recent: int, min_coins: int) -> str:
+    return f"loyalty_{int(days_recent)}_{int(min_coins)}"
+
+
 def get_network_loyalty_and_overlap(
     min_coins: int = 100,
     days_recent: int = 14,
@@ -683,6 +716,11 @@ def get_network_loyalty_and_overlap(
     Netzwerkweite Auswertung für den Loyalitäts- & Frontenwechsler-Hub:
     1. Frontenwechsler: Großspender, die ihren primären Streamer gewechselt haben.
     2. Overlap-Matrix: Paare von Streamern, die sich dieselben Großspender teilen.
+
+    Die Vollaggregation über alle gift_events ist zu teuer für den Request-Pfad
+    (minutenlang unter Last). Für die UI-Fenster (1/3/7/14/30 Tage, min_coins=50)
+    stellt der Scheduler alle 30 Minuten Snapshots bereit; alles andere fällt
+    auf die On-Demand-Berechnung zurück.
     """
     cache_key = f"{min_coins}:{days_recent}"
     now = time.monotonic()
@@ -691,6 +729,37 @@ def get_network_loyalty_and_overlap(
         if cached and (now - cached[0]) < _LOYALTY_CACHE_TTL:
             return copy.deepcopy(cached[1])
 
+    if min_coins == LOYALTY_SNAPSHOT_MIN_COINS and int(days_recent) in LOYALTY_SNAPSHOT_WINDOWS:
+        from shared.db.analytics import get_analytics_snapshot
+
+        snapshot = get_analytics_snapshot(
+            _loyalty_snapshot_key(days_recent, min_coins),
+            LOYALTY_SNAPSHOT_MAX_AGE_SECONDS,
+        )
+        if snapshot is not None:
+            with _loyalty_cache_lock:
+                _loyalty_cache[cache_key] = (now, snapshot)
+            return copy.deepcopy(snapshot)
+
+    result = _compute_network_loyalty_and_overlap(min_coins=min_coins, days_recent=days_recent)
+    with _loyalty_cache_lock:
+        _loyalty_cache[cache_key] = (now, result)
+    return copy.deepcopy(result)
+
+
+def compute_network_loyalty_and_overlap(
+    min_coins: int = 100,
+    days_recent: int = 14,
+) -> Dict[str, Any]:
+    """Öffentliche On-Demand-Variante ohne Snapshot-/Cache-Konsultation
+    (wird vom Scheduler zum Befüllen der Snapshots verwendet)."""
+    return _compute_network_loyalty_and_overlap(min_coins=min_coins, days_recent=days_recent)
+
+
+def _compute_network_loyalty_and_overlap(
+    min_coins: int = 100,
+    days_recent: int = 14,
+) -> Dict[str, Any]:
     with get_db() as conn:
         # gift_events.created_at ist lokale naive Zeit (datetime.now()) – daher
         # ebenfalls ohne timezone.utc rechnen, sonst verschiebt sich das Fenster.
@@ -714,26 +783,39 @@ def get_network_loyalty_and_overlap(
 
         cutoff = cutoff_dt.isoformat()
 
-        # 1. Frontenwechsler ermitteln
+        # 1. Frontenwechsler ermitteln.
+        # Struktur: erst die 550k-Rohzeilen gruppieren, DANN über die kleine
+        # Gruppierung joinen (früher machten donor_crm/streamers-Joins pro
+        # Rohzeile ~550k Index-Lookups).
         history_query = """
         SELECT
-            LOWER(g.sender_username) as uname,
-            MAX(g.sender_username) as username,
-            MAX(g.sender_nickname) as display_name,
-            g.streamer_id,
+            t.uname,
+            t.username,
+            t.display_name,
+            t.streamer_id,
             s.username as streamer_username,
             s.display_name as streamer_display_name,
             s.avatar_url as streamer_avatar_url,
-            CASE WHEN g.created_at < ? THEN 'old' ELSE 'recent' END as period_slot,
-            SUM(g.total_coins) as coins,
-            SUM(g.eur_net) as eur_net,
-            COALESCE(MAX(c.is_vip), 0) as is_vip,
-            COALESCE(MAX(c.tags), '') as tags
-        FROM gift_events g
-        JOIN streamers s ON s.id = g.streamer_id
-        LEFT JOIN donor_crm c ON LOWER(c.username) = LOWER(g.sender_username)
-        GROUP BY LOWER(g.sender_username), g.streamer_id, period_slot
-        HAVING SUM(g.total_coins) >= 1
+            t.period_slot,
+            t.coins,
+            t.eur_net,
+            COALESCE(c.is_vip, 0) as is_vip,
+            COALESCE(c.tags, '') as tags
+        FROM (
+            SELECT
+                LOWER(g.sender_username) as uname,
+                MAX(g.sender_username) as username,
+                COALESCE(MAX(g.sender_nickname), '') as display_name,
+                g.streamer_id,
+                CASE WHEN g.created_at < ? THEN 'old' ELSE 'recent' END as period_slot,
+                SUM(g.total_coins) as coins,
+                SUM(g.eur_net) as eur_net
+            FROM gift_events g
+            GROUP BY g.sender_username, g.streamer_id, period_slot
+            HAVING SUM(g.total_coins) >= 1
+        ) t
+        JOIN streamers s ON s.id = t.streamer_id
+        LEFT JOIN donor_crm c ON c.username = t.uname
         """
         h_rows = conn.execute(history_query, (cutoff,)).fetchall()
 
@@ -808,7 +890,7 @@ def get_network_loyalty_and_overlap(
 
                     donor_avatar = None
                     chat_av_row = conn.execute(
-                        "SELECT avatar_url FROM chat_messages WHERE LOWER(username) = ? AND avatar_url IS NOT NULL AND avatar_url != '' LIMIT 1",
+                        "SELECT avatar_url FROM chat_messages WHERE username = ? AND avatar_url IS NOT NULL AND avatar_url != '' LIMIT 1",
                         (uname,),
                     ).fetchone()
                     if chat_av_row and chat_av_row[0]:
@@ -885,13 +967,13 @@ def get_network_loyalty_and_overlap(
         FROM (
             SELECT LOWER(sender_username) as uname, streamer_id, SUM(total_coins) as coins, SUM(eur_net) as eur_net
             FROM gift_events
-            GROUP BY LOWER(sender_username), streamer_id
+            GROUP BY sender_username, streamer_id
             HAVING SUM(total_coins) >= 1
         ) d1
         JOIN (
             SELECT LOWER(sender_username) as uname, streamer_id, SUM(total_coins) as coins, SUM(eur_net) as eur_net
             FROM gift_events
-            GROUP BY LOWER(sender_username), streamer_id
+            GROUP BY sender_username, streamer_id
             HAVING SUM(total_coins) >= 1
         ) d2 ON d1.uname = d2.uname AND d1.streamer_id < d2.streamer_id
         JOIN streamers s1 ON s1.id = d1.streamer_id
@@ -938,9 +1020,9 @@ def get_network_loyalty_and_overlap(
                     SUM(g.total_coins) as total_coins,
                     COALESCE(MAX(c.is_vip), 0) as is_vip
                 FROM gift_events g
-                LEFT JOIN donor_crm c ON LOWER(c.username) = LOWER(g.sender_username)
+                LEFT JOIN donor_crm c ON c.username = g.sender_username
                 WHERE g.streamer_id IN (?, ?)
-                GROUP BY LOWER(g.sender_username)
+                GROUP BY g.sender_username
                 HAVING COUNT(DISTINCT g.streamer_id) = 2
                 ORDER BY total_coins DESC
                 LIMIT 5
@@ -965,7 +1047,7 @@ def get_network_loyalty_and_overlap(
             p_dict["shared_volume_eur"] = round(float(p_dict.get("shared_volume_eur") or 0.0), 2)
             overlap_matrix.append(p_dict)
 
-        result = {
+        return {
             "frontenwechsler": frontenwechsler,
             "overlap_matrix": overlap_matrix,
             "days_recent": days_recent,
@@ -974,6 +1056,3 @@ def get_network_loyalty_and_overlap(
                 "total_overlap_pairs": len(overlap_matrix),
             },
         }
-        with _loyalty_cache_lock:
-            _loyalty_cache[cache_key] = (now, result)
-        return copy.deepcopy(result)

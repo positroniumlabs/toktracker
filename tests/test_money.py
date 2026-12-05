@@ -28,12 +28,22 @@ class TestPeriodCutoff(unittest.TestCase):
         self.assertIsNone(_get_period_cutoff("unbekannt"))
 
     def test_known_periods_return_sql_timestamp(self):
+        # Default ist das ISO-T-Format, weil die Geld-Tabellen (gift_events,
+        # tiktok_battles) T-getrennte Zeitstempel speichern und die Queries
+        # String-Vergleiche nutzen ('T' > ' ' - siehe test_period_cutoff.py).
         for period in ("today", "24h", "7d", "30d"):
             with self.subTest(period=period):
                 cutoff = _get_period_cutoff(period)
                 self.assertIsNotNone(cutoff)
                 self.assertEqual(len(cutoff), 19)
-                self.assertRegex(cutoff, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+                self.assertRegex(cutoff, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+                self.assertEqual(cutoff[10], "T")
+
+    def test_space_format_is_opt_in(self):
+        # Space-Tabellen (chat_messages, api_calls, page_views) fordern das
+        # explizit an.
+        cutoff = _get_period_cutoff("24h", iso=False)
+        self.assertRegex(cutoff, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 
 class TestGiftRevenue(unittest.TestCase):

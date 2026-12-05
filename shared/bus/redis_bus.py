@@ -55,6 +55,12 @@ class RedisBus(BaseBus):
     def __init__(self, redis_url: str):
         self.redis_url = redis_url
         self._async_client: Optional[aioredis.Redis] = None
+        # Eigener Client für blockierende RPC-Lesungen (BLPOP): Der Server blockt
+        # bis zum Command-timeout; ein socket_timeout <= BLPOP-timeout lässt JEDE
+        # Leer-Lesung in einen redis-py-Fehler laufen (Error-Spam) und kann im
+        # Randfall eine frisch gepoppte Anfrage verwerfen -> RPC-Verlust.
+        # Connect-Probleme failen weiter schnell über socket_connect_timeout.
+        self._rpc_client: Optional[aioredis.Redis] = None
         self._async_loop: Optional[asyncio.AbstractEventLoop] = None
         self._sync_client: Optional[redis.Redis] = None
         self._sync_lock = threading.Lock()
@@ -68,6 +74,7 @@ class RedisBus(BaseBus):
         # neu aufgebaut werden – sonst gibt es "attached to a different loop"-Fehler.
         if self._async_client is not None and self._async_loop is not loop:
             self._async_client = None
+            self._rpc_client = None
             self._async_loop = None
 
         if self._async_client is None:
@@ -79,6 +86,18 @@ class RedisBus(BaseBus):
             )
             self._async_loop = loop
             self._running = True
+
+    async def _get_rpc_client(self) -> aioredis.Redis:
+        await self.connect()
+        assert self._async_client is not None
+        if self._rpc_client is None:
+            self._rpc_client = aioredis.from_url(
+                self.redis_url,
+                decode_responses=True,
+                socket_timeout=None,
+                socket_connect_timeout=5.0,
+            )
+        return self._rpc_client
 
     def _get_sync_client(self) -> redis.Redis:
         if self._sync_client is None:
@@ -100,6 +119,9 @@ class RedisBus(BaseBus):
         if self._async_client is not None:
             await self._async_client.aclose()
             self._async_client = None
+        if self._rpc_client is not None:
+            await self._rpc_client.aclose()
+            self._rpc_client = None
         if self._sync_client is not None:
             with self._sync_lock:
                 if self._sync_client is not None:
@@ -290,8 +312,9 @@ class RedisBus(BaseBus):
 
         try:
             wait_timeout = max(1, int(math.ceil(timeout)))
+            rpc_client = await self._get_rpc_client()
             item = await asyncio.wait_for(
-                self._async_client.blpop(reply_queue, timeout=wait_timeout),
+                rpc_client.blpop(reply_queue, timeout=wait_timeout),
                 timeout=timeout + 0.5,
             )
             if item and len(item) == 2:
@@ -308,9 +331,7 @@ class RedisBus(BaseBus):
                 pass
 
     async def rpc_listen(self, queue: str, handler: Callable[[Dict[str, Any]], Any]) -> None:
-        await self.connect()
-        assert self._async_client is not None
-        client = self._async_client
+        client = await self._get_rpc_client()
 
         async def _worker():
             while self._running:

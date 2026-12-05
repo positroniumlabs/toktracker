@@ -262,7 +262,7 @@ def get_api_analytics_overview(
     """
     Aggregiert API-Aufrufe, externe Consumer, Statuscodes, Latenzen und Endpunkt-Verteilungen.
     """
-    cutoff = _get_period_cutoff(period)
+    cutoff = _get_period_cutoff(period, iso=False)
     ext_condition = "AND is_external = 1" if only_external else ""
 
     def _execute_queries(db_conn):
@@ -482,7 +482,7 @@ def get_site_analytics_overview(period: str = "today") -> Dict[str, Any]:
     """
     Aggregiert Web-Traffic, Seitenbesucher, Latenz und Bot-Sessions für das Analyse-Dashboard.
     """
-    cutoff = _get_period_cutoff(period)
+    cutoff = _get_period_cutoff(period, iso=False)
     with get_db() as conn:
         # 1. KPIs
         row_kpi = conn.execute(

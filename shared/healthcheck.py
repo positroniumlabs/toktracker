@@ -7,8 +7,6 @@ Wird von Docker HEALTHCHECK verwendet:
 import json
 import sys
 
-import httpx
-
 from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import (
@@ -21,6 +19,12 @@ from shared.contracts import (
 
 def check_api() -> bool:
     try:
+        # Bewusst lazy: httpx ist der teuerste Import dieses Moduls und wird nur
+        # von der api-Rolle gebraucht. Bot/Scheduler-Container laufen mit engen
+        # CPU-Limits; der Import dort würde jeden Healthcheck-Aufruf massiv
+        # verlangsamen (gemessen: mehr als die Haelfte der Laufzeit).
+        import httpx
+
         resp = httpx.get(f"http://127.0.0.1:{config.app_port}/api/health", timeout=3.0)
         return resp.status_code == 200
     except Exception:
@@ -84,17 +88,17 @@ def check_scheduler() -> bool:
 
 def main():
     role = sys.argv[1].lower() if len(sys.argv) > 1 else "api"
-    success = False
-    if role == "api":
-        success = check_api()
-    elif role == "ingest":
-        success = check_ingest()
-    elif role == "bot":
-        success = check_bot()
-    elif role == "scheduler":
-        success = check_scheduler()
+    if role in ("api", "ingest", "bot", "scheduler"):
+        success = {
+            "api": check_api,
+            "ingest": check_ingest,
+            "bot": check_bot,
+            "scheduler": check_scheduler,
+        }[role]()
     else:
-        success = True
+        # Unbekannte Rolle = Konfigurationsfehler (z.B. Tippfehler in Compose).
+        # Fail-closed, sonst meldet ein verauerter Healthcheck still immer gesund.
+        success = False
 
     if success:
         sys.exit(0)

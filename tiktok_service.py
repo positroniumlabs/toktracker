@@ -3,11 +3,13 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import random
 import re
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -950,7 +952,8 @@ class StreamerWorker:
             auth_hint = " (mit Session-Cookie)" if config.has_tiktok_session else " (anonym / 18+ Bypass aktiv)"
             self._log("INFO", f"Prüfe Live-Status & verbinde mit TikTok Webcast{auth_hint}...")
 
-            update_streamer_runtime_state(
+            await asyncio.to_thread(
+                update_streamer_runtime_state,
                 self.username,
                 is_tracking=True,
                 auto_monitor=self.diag.auto_reconnect,
@@ -1002,8 +1005,14 @@ class StreamerWorker:
                             task.cancel()
                     for task in (stall_watchdog, streak_watchdog):
                         if task is not None:
-                            with suppress(asyncio.CancelledError):
+                            try:
                                 await task
+                            except asyncio.CancelledError:
+                                pass
+                            except Exception as exc:
+                                # Ein frueh gescheiterter Watchdog-Task darf den
+                                # Cleanup-Pfad (Streak-/Chat-Flush) nicht abwuergen.
+                                self._log("ERROR", f"Watchdog-Task endete vorzeitig: {exc}")
                     self._flush_all_pending_streaks()
                     self._flush_chat_buffer()
 
@@ -1031,7 +1040,7 @@ class StreamerWorker:
                         break
                     failures = 0
                     offline_poll = True
-                    next_delay = self._offline_poll_seconds()
+                    next_delay = await self._offline_poll_seconds_async()
                 else:
                     connection_failed = True
                     failures += 1
@@ -1093,7 +1102,7 @@ class StreamerWorker:
                             break
                         failures = 0
                         offline_poll = True
-                        next_delay = self._offline_poll_seconds()
+                        next_delay = await self._offline_poll_seconds_async()
 
                 elif reason == DisconnectReason.RATE_LIMIT:
                     self._sign_rate_limit_streak += 1
@@ -1135,7 +1144,8 @@ class StreamerWorker:
                     self._log("ERROR", f"Webcast-Fehler ({reason.value}/{err_name}): {exc}")
                     next_delay = policy.delay(failures)
 
-                update_streamer_runtime_state(
+                await asyncio.to_thread(
+                    update_streamer_runtime_state,
                     self.username,
                     is_live=False,
                     current_viewers=0,
@@ -1164,7 +1174,7 @@ class StreamerWorker:
                 break
 
             if next_delay is None:
-                next_delay = self._offline_poll_seconds() if offline_poll else policy.delay(max(1, failures))
+                next_delay = await self._offline_poll_seconds_async() if offline_poll else policy.delay(max(1, failures))
             self._schedule_retry(next_delay, state="polling_offline" if offline_poll else "backoff")
             self._log(
                 "INFO",
@@ -1198,20 +1208,36 @@ class StreamerWorker:
         interval = max(0.0, float(config.tiktok_sign_min_interval))
         if not config.has_redis or interval <= 0:
             return
-        try:
-            slot = int(time.time() / interval)
-            key = f"{KEY_SIGN_RATE_LIMIT}:slot:{slot}"
-            count = await asyncio.to_thread(get_bus().incr_kv_sync, key, 2)
-            if int(count or 0) > 1:
-                # Slot bereits von einem anderen Worker belegt: einen Slot weiter.
-                await self._interruptible_sleep(interval * random.uniform(0.5, 1.0))
-        except Exception as exc:
-            logger.debug("Sign-Request-Throttle fehlgeschlagen: %s", exc)
+        # Slot-TTL muss die Slot-Länge abdecken: Bei konfigurierten Intervallen
+        # > 2s verfiel der hartkodierte TTL von 2s vor Slot-Ende und der
+        # Throttle ließ jeden Worker sofort durch.
+        slot_ttl = max(2, int(math.ceil(interval)))
+        for attempt in range(3):
+            try:
+                slot = int(time.time() / interval)
+                key = f"{KEY_SIGN_RATE_LIMIT}:slot:{slot}"
+                count = await asyncio.to_thread(get_bus().incr_kv_sync, key, slot_ttl)
+                if int(count or 0) <= 1:
+                    return
+                # Slot bereits von einem anderen Worker belegt: nach kurzem
+                # Jitter im naechsten Slot erneut probieren (max. 3 Versuche).
+                if attempt < 2:
+                    await self._interruptible_sleep(interval * random.uniform(0.5, 1.0))
+            except Exception as exc:
+                logger.debug("Sign-Request-Throttle fehlgeschlagen: %s", exc)
+                return
 
     def _offline_poll_seconds(self) -> float:
         # Untergrenze gegen Sign-API-Kontingent: ein sehr kurzes Offline-Polling
         # würde bei vielen Streamern das Sign-Request-Limit (429) ausreizen.
         configured = float(get_settings().get("poll_interval_seconds", 45))
+        base = max(float(config.tiktok_poll_min_interval), configured)
+        return base * random.uniform(0.9, 1.1)
+
+    async def _offline_poll_seconds_async(self) -> float:
+        """DB-freie Variante für den Worker-Loop (get_settings ist ein DB-Zugriff)."""
+        settings = await asyncio.to_thread(get_settings)
+        configured = float(settings.get("poll_interval_seconds", 45))
         base = max(float(config.tiktok_poll_min_interval), configured)
         return base * random.uniform(0.9, 1.1)
 
@@ -1292,8 +1318,17 @@ class StreamerWorker:
             await self._interruptible_sleep(3.0)
             if self._stop_event.is_set():
                 break
-            self._flush_expired_streaks()
-            self._flush_chat_buffer()
+            # Fehlerisolation: Ein transienter DB-Fehler darf den Watchdog-Task
+            # nicht still beenden, sonst gehen bis zum Disconnect alle
+            # Streaks/Chats verloren - ausgerechnet wenn die DB ohnehin zickt.
+            for label, flush in (
+                ("Streak", self._flush_expired_streaks),
+                ("Chat", self._flush_chat_buffer),
+            ):
+                try:
+                    await asyncio.to_thread(flush)
+                except Exception as exc:
+                    self._log("ERROR", f"{label}-Flush fehlgeschlagen (Watchdog läuft weiter): {exc}")
 
     def _persist_viewer_stats(self, viewers: int, session_id: Optional[int]) -> None:
         try:
@@ -1369,8 +1404,9 @@ class StreamerWorker:
                         if urls:
                             avatar_url = urls[0]
 
-            active_before = get_active_stream_session(self.streamer_id)
-            session_id = start_stream_session(
+            active_before = await asyncio.to_thread(get_active_stream_session, self.streamer_id)
+            session_id = await asyncio.to_thread(
+                start_stream_session,
                 streamer_id=self.streamer_id,
                 room_id=room_id,
                 title=title,
@@ -1402,7 +1438,8 @@ class StreamerWorker:
                     self.diag.gifts_received_session = 0
                     self.diag.coins_received_session = 0
 
-            update_streamer_runtime_state(
+            await asyncio.to_thread(
+                update_streamer_runtime_state,
                 self.username,
                 is_live=True,
                 is_tracking=True,
@@ -1451,29 +1488,35 @@ class StreamerWorker:
             self._mark_frame()
             with self._lock:
                 self._live_ended = True
-            self._finish_active_battle_if_any()
-            self._flush_all_pending_streaks()
-            self._flush_chat_buffer()
-            self._end_active_session()
+            await asyncio.to_thread(self._finish_active_battle_if_any)
+            await asyncio.to_thread(self._flush_all_pending_streaks)
+            await asyncio.to_thread(self._flush_chat_buffer)
+            await asyncio.to_thread(self._end_active_session)
             with self._lock:
                 self.diag.current_viewers = 0
                 self.diag.last_disconnect_reason = DisconnectReason.STREAM_END.value
-            update_streamer_runtime_state(
-                self.username, is_live=False, current_viewers=0
+            await asyncio.to_thread(
+                update_streamer_runtime_state,
+                self.username,
+                is_live=False,
+                current_viewers=0,
             )
             self._log("INFO", "Streamer hat den Live-Stream beendet (LiveEndEvent).")
 
         @client.on(DisconnectEvent)
         async def on_disconnect(event: DisconnectEvent) -> None:
-            self._finish_active_battle_if_any()
-            self._flush_all_pending_streaks()
-            self._flush_chat_buffer()
+            await asyncio.to_thread(self._finish_active_battle_if_any)
+            await asyncio.to_thread(self._flush_all_pending_streaks)
+            await asyncio.to_thread(self._flush_chat_buffer)
             with self._lock:
                 self.diag.current_viewers = 0
                 if not self.diag.last_disconnect_reason:
                     self.diag.last_disconnect_reason = "disconnect_event"
-            update_streamer_runtime_state(
-                self.username, is_live=False, current_viewers=0
+            await asyncio.to_thread(
+                update_streamer_runtime_state,
+                self.username,
+                is_live=False,
+                current_viewers=0,
             )
             self._log("INFO", "WebSocket-Verbindung getrennt.")
 
@@ -1481,7 +1524,7 @@ class StreamerWorker:
         async def on_gift(event: GiftEvent) -> None:
             self._mark_frame()
             try:
-                self._process_gift_event(event)
+                await self._process_gift_event(event)
             except Exception as exc:
                 self._log("ERROR", f"Fehler bei GiftEvent-Verarbeitung: {exc}")
 
@@ -2432,7 +2475,7 @@ class StreamerWorker:
             "event_uid": event_uid,
         }
 
-    def _process_gift_event(self, event: Any) -> None:
+    async def _process_gift_event(self, event: Any) -> None:
         meta = self._extract_gift_metadata(event)
         now_iso = datetime.now().isoformat(timespec="seconds")
 
@@ -2471,7 +2514,11 @@ class StreamerWorker:
         with self._lock:
             self._pending_streaks.pop(streak_key, None)
 
-        self._commit_gift(
+        # DB-Commit aus dem Worker-Loop auslagern: Bei Geschenk-Bursts (Battles)
+        # wuerde der Sync-Roundtrip den Loop blockieren und die WebSocket-Pings
+        # verspaeten -> Stall-Watchdog erzeugt Reconnect-Churn.
+        await asyncio.to_thread(
+            self._commit_gift,
             session_id=session_id,
             sender_user_id=meta["sender_user_id"],
             sender_username=meta["sender_username"],
@@ -2541,6 +2588,33 @@ class StreamerWorker:
             )
 
 
+    def _commit_streak_safe(self, ps: PendingStreak) -> None:
+        """Committet einen Streak mit Fehlerisolation: Ein DB-Fehler darf nur
+        dieses eine Geschenk kosten, nicht den ganzen Flush-/Watchdog-Pfad."""
+        try:
+            self._commit_gift(
+                session_id=ps.session_id,
+                sender_user_id=ps.sender_user_id,
+                sender_username=ps.sender_username,
+                sender_nickname=ps.sender_nickname,
+                is_super_fan=ps.is_super_fan,
+                gift_id=ps.gift_id,
+                gift_name=ps.gift_name,
+                gift_icon_url=ps.gift_icon_url,
+                diamond_count=ps.diamond_count,
+                repeat_count=ps.repeat_count,
+                combo_count=ps.combo_count,
+                group_id=ps.group_id,
+                room_fan_tickets=ps.room_fan_tickets,
+                event_uid=ps.event_uid,
+            )
+        except Exception as exc:
+            self._log(
+                "ERROR",
+                f"Streak-Commit für Geschenk {ps.gift_name} von @{ps.sender_username} "
+                f"fehlgeschlagen: {exc}",
+            )
+
     def _flush_expired_streaks(self) -> None:
         now = time.monotonic()
         expired: List[PendingStreak] = []
@@ -2554,22 +2628,7 @@ class StreamerWorker:
                 expired.append(self._pending_streaks.pop(k))
 
         for ps in expired:
-            self._commit_gift(
-                session_id=ps.session_id,
-                sender_user_id=ps.sender_user_id,
-                sender_username=ps.sender_username,
-                sender_nickname=ps.sender_nickname,
-                is_super_fan=ps.is_super_fan,
-                gift_id=ps.gift_id,
-                gift_name=ps.gift_name,
-                gift_icon_url=ps.gift_icon_url,
-                diamond_count=ps.diamond_count,
-                repeat_count=ps.repeat_count,
-                combo_count=ps.combo_count,
-                group_id=ps.group_id,
-                room_fan_tickets=ps.room_fan_tickets,
-                event_uid=ps.event_uid,
-            )
+            self._commit_streak_safe(ps)
 
     def _flush_all_pending_streaks(self) -> None:
         with self._lock:
@@ -2577,22 +2636,7 @@ class StreamerWorker:
             self._pending_streaks.clear()
 
         for ps in pending:
-            self._commit_gift(
-                session_id=ps.session_id,
-                sender_user_id=ps.sender_user_id,
-                sender_username=ps.sender_username,
-                sender_nickname=ps.sender_nickname,
-                is_super_fan=ps.is_super_fan,
-                gift_id=ps.gift_id,
-                gift_name=ps.gift_name,
-                gift_icon_url=ps.gift_icon_url,
-                diamond_count=ps.diamond_count,
-                repeat_count=ps.repeat_count,
-                combo_count=ps.combo_count,
-                group_id=ps.group_id,
-                room_fan_tickets=ps.room_fan_tickets,
-                event_uid=ps.event_uid,
-            )
+            self._commit_streak_safe(ps)
 
     def _process_comment_event(self, event: Any) -> None:
         user = getattr(event, "user", None)
@@ -2725,7 +2769,11 @@ class StreamerMonitorManager:
 
         try:
             refresh_donor_tier_cache()
-            cleanup_old_chat_messages(days=7)
+            # Konfigurierte Retention statt hartkodierter 7 Tage: Ein Operator-
+            # Wert CHAT_RETENTION_DAYS=30 duerfte nicht vom Ingest-Autostart
+            # konterkariert werden.
+            if config.chat_retention_days > 0:
+                cleanup_old_chat_messages(days=config.chat_retention_days)
         except Exception as exc:
             logger.debug("Chatlog/Donor Cleanup Fehler bei Autostart: %s", exc)
 
@@ -2844,8 +2892,15 @@ class StreamerMonitorManager:
         """
         with self._lock:
             workers = list(self._workers.values())
-        for w in workers:
-            w.stop(preserve_db_state=True)
+        if not workers:
+            return
+        # Parallel statt sequenziell: Jeder Stop joint bis zu 15s auf den
+        # Worker-Thread. Bei 50+ Workern ueberschreitet der sequenzielle Pfad
+        # jede Container-Grace-Period und Docker killt mitten im Cleanup
+        # (Leases blieben dann bis zum TTL-Ablauf blockiert).
+        max_workers = min(8, max(1, len(workers)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            list(pool.map(lambda w: w.stop(preserve_db_state=True), workers))
 
 
 monitor_manager = StreamerMonitorManager()

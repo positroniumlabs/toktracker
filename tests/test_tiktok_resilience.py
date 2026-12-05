@@ -344,8 +344,23 @@ class TestSupervisorReconnect(unittest.IsolatedAsyncioTestCase):
             bus.return_value.incr_kv_sync.return_value = 2
             await worker._throttle_sign_request()
 
-        self.assertEqual(len(sleeps), 1)
-        bus.return_value.incr_kv_sync.assert_called_once()
+        # Slot dauerhaft belegt -> bis zu 3 Versuche, dazwischen 2 Jitter-Sleeps.
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(bus.return_value.incr_kv_sync.call_count, 3)
+
+    async def test_sign_throttle_ttl_covers_slot_length(self):
+        worker = StreamerWorker(streamer_id=11, username="@throttle_ttl")
+        with (
+            patch.object(type(config), "has_redis", property(lambda self: True)),
+            patch("tiktok_service.config.tiktok_sign_min_interval", 7.0),
+            patch("tiktok_service.get_bus") as bus,
+        ):
+            await worker._throttle_sign_request()
+
+        # Der Slot-Key muss mindestens so lange leben wie der Slot selbst,
+        # sonst verfaellt er vorzeitig und der Throttle ist wirkungslos.
+        called_ttl = bus.return_value.incr_kv_sync.call_args[0][1]
+        self.assertGreaterEqual(called_ttl, 7)
 
     def test_offline_poll_respects_min_interval(self):
         worker = StreamerWorker(streamer_id=10, username="@poll_floor")

@@ -118,6 +118,10 @@ class BotClient:
         if not config.has_redis:
             return {"ok": False, "error": "Redis nicht konfiguriert und kein lokaler Bot aktiv."}
 
+        # Der Report wird im Bot-Prozess erzeugt (DB-Aggregation ueber alle
+        # Streamer + Telegram-Versand). 8s sind dafuer zu knapp: Ein Timeout
+        # wuerde dem Scheduler ein Scheitern melden, obwohl der Bot den Report
+        # tatsaechlich zustellt -> Duplikat-Reports beim Retry.
         return await self.bus.rpc_call(
             RPC_BOT_QUEUE,
             {
@@ -125,7 +129,7 @@ class BotClient:
                 "chat_id": chat_id,
                 "hours": hours,
             },
-            timeout=8.0,
+            timeout=90.0,
         )
 
     async def start(self) -> None:

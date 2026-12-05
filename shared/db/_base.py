@@ -216,7 +216,10 @@ def get_pool() -> MariaDBConnectionPool:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                _pool = MariaDBConnectionPool(max_size=12, timeout=15.0)
+                _pool = MariaDBConnectionPool(
+                    max_size=max(1, int(config.db_pool_max_size)),
+                    timeout=max(1.0, float(config.db_pool_timeout)),
+                )
     return _pool
 
 
@@ -266,14 +269,25 @@ def get_db() -> Generator[Any, None, None]:
         pool.release_connection(raw_conn)
 
 
-def _get_period_cutoff(period: str) -> Optional[str]:
+def _get_period_cutoff(period: str, iso: bool = True) -> Optional[str]:
+    """Cutoff-Zeitstempel für Perioden-Filter als String.
+
+    Das Format MUSS zum Speicherformat der verglichenen Spalte passen, weil
+    die Queries Zeitstempel lexikographisch als String vergleichen:
+    - ``gift_events``/``tiktok_battles`` nutzen ISO-Trenner (``2026-12-04T15:30:00``)
+    - ``chat_messages``/``api_calls``/``page_views`` nutzen Leerzeichen (``2026-12-04 15:30:00``)
+
+    Ein falscher Separator verfälscht den Vergleich ('T' > ' ') und damit
+    die Perioden-Ergebnisse (Events des Cutoff-Tages würden komplett zählen).
+    """
     now = datetime.now()
+    fmt = "%Y-%m-%dT%H:%M:%S" if iso else "%Y-%m-%d %H:%M:%S"
     if period == "today":
-        return now.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+        return now.replace(hour=0, minute=0, second=0, microsecond=0).strftime(fmt)
     if period == "24h":
-        return (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+        return (now - timedelta(hours=24)).strftime(fmt)
     if period == "7d":
-        return (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        return (now - timedelta(days=7)).strftime(fmt)
     if period == "30d":
-        return (now - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        return (now - timedelta(days=30)).strftime(fmt)
     return None

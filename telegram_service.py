@@ -496,7 +496,12 @@ class TelegramBotService:
                     allowed_updates=Update.ALL_TYPES,
                 )
 
-            if self._app.job_queue and config.telegram_chat_id:
+            # Der 24h-Bericht wird NUR vom Scheduler-Service getriggert
+            # (Leader-Lock, persistent ueber Neustarts, siehe
+            # services/scheduler/main.py). Im Microservice-Betrieb wuerde dieser
+            # PTB-Job Duplikate senden; im Monolith-Modus (ohne Scheduler-
+            # Container) uebernimmt der Bot die Verantwortung selbst.
+            if self._app.job_queue and config.telegram_chat_id and config.service_role in ("all", "monolith"):
                 self._app.job_queue.run_repeating(
                     self._scheduled_24h_report_job,
                     interval=timedelta(hours=24),
@@ -505,7 +510,7 @@ class TelegramBotService:
                 )
                 self._log(
                     "INFO",
-                    f"24h-Automatik-Bericht für Chat-ID {config.telegram_chat_id} geplant.",
+                    f"24h-Automatik-Bericht für Chat-ID {config.telegram_chat_id} geplant (Monolith-Modus).",
                 )
 
             if self._app.job_queue:

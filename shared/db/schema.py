@@ -18,6 +18,12 @@ _db_init_lock = threading.Lock()
 _db_initialized: bool = False
 
 
+def _ddl_error_is_duplicate(exc: Exception) -> bool:
+    """1060 = Duplicate column name, 1061 = Duplicate key name (MariaDB)."""
+    code = getattr(exc, "args", (None,))[0]
+    return code in (1060, 1061)
+
+
 def _ensure_column(conn: MariaDBConnection, table: str, column: str, col_def: str) -> None:
     row = conn.execute(
         """
@@ -28,7 +34,17 @@ def _ensure_column(conn: MariaDBConnection, table: str, column: str, col_def: st
         (config.mysql_database, table, column),
     ).fetchone()
     if not row or int(row[0]) == 0:
-        conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {col_def}")
+        try:
+            conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {col_def}")
+        except Exception as exc:  # noqa: BLE001
+            # Mehrere Container starten parallel (App + Ingest + Bot + Scheduler):
+            # Der INFORMATION_SCHEMA-Check ist nicht transaktional - ein Zweiter
+            # kann die Spalte zwischen Check und DDL angelegt haben. Der
+            # Duplicate-Fehler ist dann kein Defekt, sondern der gewuenschte
+            # Endzustand.
+            if not _ddl_error_is_duplicate(exc):
+                raise
+            logger.info("Spalte %s.%s existiert bereits (Parallel-Start).", table, column)
 
 
 def _ensure_index(conn: MariaDBConnection, table: str, index_name: str, columns_sql: str, unique: bool = False) -> None:
@@ -42,7 +58,31 @@ def _ensure_index(conn: MariaDBConnection, table: str, index_name: str, columns_
     ).fetchone()
     if not row or int(row[0]) == 0:
         uniq_kw = "UNIQUE " if unique else ""
-        conn.execute(f"CREATE {uniq_kw}INDEX {index_name} ON {table}({columns_sql})")
+        try:
+            conn.execute(f"CREATE {uniq_kw}INDEX {index_name} ON {table}({columns_sql})")
+        except Exception as exc:  # noqa: BLE001
+            if not _ddl_error_is_duplicate(exc):
+                raise
+            logger.info("Index %s auf %s existiert bereits (Parallel-Start).", index_name, table)
+
+
+def _drop_index(conn: MariaDBConnection, table: str, index_name: str) -> None:
+    """Entfernt einen obsoleten Index (idempotent, toleriert Parallel-Start)."""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt
+        FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
+        """,
+        (config.mysql_database, table, index_name),
+    ).fetchone()
+    if row and int(row[0]) > 0:
+        try:
+            conn.execute(f"DROP INDEX {index_name} ON {table}")
+            logger.info("Obsoleter Index %s auf %s entfernt.", index_name, table)
+        except Exception as exc:  # noqa: BLE001
+            if not _ddl_error_is_duplicate(exc):
+                raise
 
 
 def _init_schema() -> None:
@@ -308,6 +348,15 @@ def _init_schema() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS analytics_snapshots (
+                snapshot_key VARCHAR(64) NOT NULL PRIMARY KEY,
+                payload LONGTEXT NOT NULL,
+                updated_at DATETIME NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS telegram_users (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 telegram_id BIGINT UNIQUE,
@@ -531,12 +580,15 @@ def _init_schema() -> None:
         _ensure_column(conn, "gift_events", "eur_net_low", "DECIMAL(14,4) NULL")
         _ensure_column(conn, "gift_events", "eur_net_high", "DECIMAL(14,4) NULL")
 
-        _ensure_index(conn, "gift_events", "idx_gift_events_streamer_date", "streamer_id, created_at")
         _ensure_index(conn, "gift_events", "idx_gift_events_session", "session_id")
         _ensure_index(conn, "gift_events", "idx_gift_events_sender", "sender_username")
         _ensure_index(conn, "gift_events", "idx_gift_events_streamer_gift", "streamer_id, gift_name, total_coins, repeat_count")
         _ensure_index(conn, "gift_events", "idx_gift_events_streamer_sender", "streamer_id, sender_username, total_coins")
-        _ensure_index(conn, "gift_events", "idx_gift_events_created", "created_at")
+        # Redundante Indizes entfernen: beide sind linkes Praefix groesserer
+        # Indizes (created_streamer_sender bzw. revenue_cover) und kosten nur
+        # Schreibzeit auf der heissesten Tabelle.
+        _drop_index(conn, "gift_events", "idx_gift_events_created")
+        _drop_index(conn, "gift_events", "idx_gift_events_streamer_date")
         _ensure_index(
             conn,
             "gift_events",
@@ -597,21 +649,34 @@ def _init_schema() -> None:
 
 
         # Bestehende Legacy-Zeilen ohne Bandbreite: exakter Wert als Unter-/Obergrenze.
-        conn.execute(
-            """
-            UPDATE gift_events
-            SET usd_net_low = COALESCE(usd_net_low, usd_net),
-                usd_net_high = COALESCE(usd_net_high, usd_net),
-                eur_net_low = COALESCE(eur_net_low, eur_net),
-                eur_net_high = COALESCE(eur_net_high, eur_net),
-                revenue_model = COALESCE(revenue_model, 'legacy')
-            WHERE usd_net_low IS NULL
-               OR usd_net_high IS NULL
-               OR eur_net_low IS NULL
-               OR eur_net_high IS NULL
-               OR revenue_model IS NULL
-            """
-        )
+        # Einmalig pro Installation (Settings-Flag): Das UPDATE ohne Index auf
+        # usd_net_low war sonst bei JEDEM Container-Start ein Vollscan.
+        legacy_row = conn.execute(
+            "SELECT value FROM settings WHERE `key` = 'legacy_money_backfill_done'"
+        ).fetchone()
+        if not legacy_row:
+            conn.execute(
+                """
+                UPDATE gift_events
+                SET usd_net_low = COALESCE(usd_net_low, usd_net),
+                    usd_net_high = COALESCE(usd_net_high, usd_net),
+                    eur_net_low = COALESCE(eur_net_low, eur_net),
+                    eur_net_high = COALESCE(eur_net_high, eur_net),
+                    revenue_model = COALESCE(revenue_model, 'legacy')
+                WHERE usd_net_low IS NULL
+                   OR usd_net_high IS NULL
+                   OR eur_net_low IS NULL
+                   OR eur_net_high IS NULL
+                   OR revenue_model IS NULL
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO settings (`key`, value)
+                VALUES ('legacy_money_backfill_done', '1')
+                ON DUPLICATE KEY UPDATE value = VALUES(value)
+                """
+            )
         conn.commit()
     finally:
         raw_conn.close()

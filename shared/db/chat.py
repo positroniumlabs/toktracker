@@ -74,12 +74,15 @@ def cleanup_old_chat_messages(days: int = 7) -> int:
     if days <= 0:
         return 0
     cutoff_dt = datetime.now() - timedelta(days=days)
-    cutoff_iso = cutoff_dt.isoformat(timespec="seconds")
+    # chat_messages speichert Space-Format ('2026-12-04 15:30:00'); ein
+    # ISO-Cutoff im selben DELETE hätte durch 'T' > ' ' den Cutoff-Tag
+    # komplett gelöscht. Ein Prädikat im Spaltenformat reicht und bleibt
+    # indexfähig (kein OR).
     cutoff_space = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
     with get_db() as conn:
         cur = conn.execute(
-            "DELETE FROM chat_messages WHERE created_at < ? OR created_at < ?",
-            (cutoff_iso, cutoff_space),
+            "DELETE FROM chat_messages WHERE created_at < ?",
+            (cutoff_space,),
         )
         return getattr(cur, "rowcount", 0) or 0
 
@@ -111,10 +114,10 @@ def _build_chat_search_clause(search: str) -> Tuple[Optional[str], List[Any]]:
             clean_u = token.lstrip("@").lower()
             if clean_u:
                 clauses.append("""(
-                    LOWER(c.username) LIKE ?
-                    OR LOWER(c.nickname) LIKE ?
-                    OR LOWER(c.comment) LIKE ?
-                    OR LOWER(s.username) LIKE ?
+                    c.username LIKE ?
+                    OR c.nickname LIKE ?
+                    OR c.comment LIKE ?
+                    OR s.username LIKE ?
                 )""")
                 pat = f"%{clean_u}%"
                 params.extend([pat, pat, pat, pat])
@@ -123,11 +126,11 @@ def _build_chat_search_clause(search: str) -> Tuple[Optional[str], List[Any]]:
                 params.append("%@%")
         else:
             clauses.append("""(
-                LOWER(c.comment) LIKE ?
-                OR LOWER(c.username) LIKE ?
-                OR LOWER(c.nickname) LIKE ?
-                OR LOWER(s.username) LIKE ?
-                OR LOWER(s.display_name) LIKE ?
+                c.comment LIKE ?
+                OR c.username LIKE ?
+                OR c.nickname LIKE ?
+                OR s.username LIKE ?
+                OR s.display_name LIKE ?
             )""")
             pat = f"%{token.lower()}%"
             params.extend([pat, pat, pat, pat, pat])
@@ -172,7 +175,7 @@ def get_chat_messages(
     if username and isinstance(username, str):
         clean_user = username.strip().lstrip("@").lower()
         if clean_user:
-            where_clauses.append("(LOWER(c.username) = ? OR LOWER(c.nickname) = ?)")
+            where_clauses.append("(c.username = ? OR c.nickname = ?)")
             params.extend([clean_user, clean_user])
 
     if search and isinstance(search, str):
@@ -296,7 +299,7 @@ def get_chat_analysis(
         params.append(streamer_id)
 
     if period != "all" and not session_id:
-        cutoff = _get_period_cutoff(period)
+        cutoff = _get_period_cutoff(period, iso=False)
         where_clauses.append("c.created_at >= ?")
         params.append(cutoff)
 
@@ -484,7 +487,7 @@ def get_chat_export_data(
     if username and isinstance(username, str):
         clean_user = username.strip().lstrip("@").lower()
         if clean_user:
-            where_clauses.append("(LOWER(c.username) = ? OR LOWER(c.nickname) = ?)")
+            where_clauses.append("(c.username = ? OR c.nickname = ?)")
             params.extend([clean_user, clean_user])
 
     if search and isinstance(search, str):

@@ -15,6 +15,12 @@ from shared.database import (
     init_db,
     rebuild_period_caches,
 )
+from shared.db.analytics import save_analytics_snapshot
+from shared.db.donors import (
+    LOYALTY_SNAPSHOT_MIN_COINS,
+    LOYALTY_SNAPSHOT_WINDOWS,
+    compute_network_loyalty_and_overlap,
+)
 from system_service import get_system_health
 from tiktok_service import refresh_donor_tier_cache
 
@@ -85,11 +91,17 @@ async def main():
                         await bus.set_kv(KEY_LAST_REPORT_TIME, str(now))
                     elif (now - last_ts) >= 86400:
                         logger.info("24h-Report fällig – versende automatischen Bericht...")
+                        # Marker VOR dem Versand setzen: Ein RPC-Timeout darf
+                        # keinen 60s-Retry-Sturm ausloesen (der Bot stellt den
+                        # Report moeglicherweise trotzdem zu -> Duplikate).
+                        await bus.set_kv(KEY_LAST_REPORT_TIME, str(now))
                         res = await bot_client.send_report_now(chat_id=config.telegram_chat_id, hours=24)
                         if res.get("ok"):
-                            await bus.set_kv(KEY_LAST_REPORT_TIME, str(now))
                             logger.info("24h-Report erfolgreich versendet.")
                         else:
+                            # Retry in 1h statt 60s; bei "er hat doch zugestellt"
+                            # ist der naechste Report dann eben 23h spaeter.
+                            await bus.set_kv(KEY_LAST_REPORT_TIME, str(now - 86400 + 3600))
                             logger.warning("24h-Report konnte nicht versendet werden: %s", res.get("error"))
             except Exception as exc:
                 logger.error("Fehler im 24h-Report-Scheduler-Job: %s", exc)
@@ -157,11 +169,32 @@ async def main():
                 logger.debug("Fehler im Perioden-Cache-Job: %s", exc)
             await asyncio.sleep(300.0)
 
+    # 6. Loyalitäts-Hub vorberechnen (alle 30 Minuten)
+    # Die Vollaggregation über alle gift_events ist zu teuer für den
+    # Request-Pfad (minutenlang); der Hub liest stattdessen diese Snapshots.
+    async def _loyalty_snapshot_loop():
+        while not stop_event.is_set():
+            try:
+                for days in LOYALTY_SNAPSHOT_WINDOWS:
+                    key = f"loyalty_{days}_{LOYALTY_SNAPSHOT_MIN_COINS}"
+                    logger.info("Berechne Loyalitäts-Snapshot (Fenster: %s Tage)...", days)
+                    data = await asyncio.to_thread(
+                        compute_network_loyalty_and_overlap,
+                        min_coins=LOYALTY_SNAPSHOT_MIN_COINS,
+                        days_recent=days,
+                    )
+                    await asyncio.to_thread(save_analytics_snapshot, key, data)
+                logger.info("Loyalitäts-Snapshots aktualisiert.")
+            except Exception as exc:
+                logger.warning("Fehler im Loyalitäts-Snapshot-Job: %s", exc)
+            await asyncio.sleep(1800.0)
+
     t1 = asyncio.create_task(_heartbeat_loop())
     t2 = asyncio.create_task(_report_job_loop())
     t3 = asyncio.create_task(_disk_health_loop())
     t4 = asyncio.create_task(_maintenance_loop())
     t5 = asyncio.create_task(_period_cache_loop())
+    t6 = asyncio.create_task(_loyalty_snapshot_loop())
 
     await stop_event.wait()
     t1.cancel()
@@ -169,6 +202,7 @@ async def main():
     t3.cancel()
     t4.cancel()
     t5.cancel()
+    t6.cancel()
 
     if config.has_redis:
         await bus.release_lease(LOCK_SCHEDULER, instance_id)

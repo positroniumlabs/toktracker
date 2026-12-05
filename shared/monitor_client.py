@@ -172,9 +172,12 @@ class MonitorClient:
             return self._local_manager.stop_tracking(clean)
 
         if config.has_redis:
-            # Lease sofort löschen, damit Ingest-Instanz Worker stoppt
-            self.bus.delete_kv_sync(f"{PREFIX_LEASE}{clean}")
-            self.bus.delete_kv_sync(f"{PREFIX_DIAG_WORKER}{clean}")
+            # Bewusst KEIN direktes Delete der Lease mehr: Der API-Prozess hat
+            # keine Autoritaet ueber fremde Leases. Ein Delete oeffnete ein
+            # Race-Fenster (dritte Instanz holt sich die freie Lease, waehrend
+            # der alte Worker noch laeuft -> Doppel-Worker). Stattdessen triggert
+            # das Reconcile-Signal die besitzende Instanz, die ihren Worker
+            # owner-geprueft stoppt und die Lease selbst freigibt.
             self.bus.publish_sync(CHANNEL_RECONCILE, {"action": "stop", "username": clean})
 
         return {
