@@ -449,7 +449,7 @@ def get_dashboard_overview(
         recent_rows = conn.execute(
             f"""
             SELECT g.*, s.username AS streamer_username, s.display_name AS streamer_display_name
-            FROM gift_events g
+            FROM gift_events g FORCE INDEX (idx_gift_events_created)
             JOIN streamers s ON s.id = g.streamer_id
             WHERE {' AND '.join(recent_clauses)}
             ORDER BY g.created_at DESC, g.id DESC

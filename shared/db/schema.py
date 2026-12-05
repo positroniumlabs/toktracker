@@ -584,11 +584,13 @@ def _init_schema() -> None:
         _ensure_index(conn, "gift_events", "idx_gift_events_sender", "sender_username")
         _ensure_index(conn, "gift_events", "idx_gift_events_streamer_gift", "streamer_id, gift_name, total_coins, repeat_count")
         _ensure_index(conn, "gift_events", "idx_gift_events_streamer_sender", "streamer_id, sender_username, total_coins")
-        # Redundante Indizes entfernen: beide sind linkes Praefix groesserer
-        # Indizes (created_streamer_sender bzw. revenue_cover) und kosten nur
-        # Schreibzeit auf der heissesten Tabelle.
-        _drop_index(conn, "gift_events", "idx_gift_events_created")
-        _drop_index(conn, "gift_events", "idx_gift_events_streamer_date")
+        # Beide Indizes sind KEINE redundanten Praefixe: Der MariaDB-
+        # Optimizer plant ORDER BY created_at LIMIT-Queries ohne den
+        # created_at-Index als Full-Join+Filesort (Production: 330s statt
+        # 5ms). (streamer_id, created_at) deckt Per-Streamer-Zeitraeume, die
+        # die created_at-Composites nicht abdecken.
+        _ensure_index(conn, "gift_events", "idx_gift_events_created", "created_at")
+        _ensure_index(conn, "gift_events", "idx_gift_events_streamer_date", "streamer_id, created_at")
         _ensure_index(
             conn,
             "gift_events",
