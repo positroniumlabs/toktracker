@@ -245,12 +245,12 @@ async def lifespan(app_instance: FastAPI):
     if config.service_role in ("all", "monolith"):
         monitor_manager.set_local_manager(_raw_monitor_manager)
         telegram_bot_service.set_local_bot(_raw_telegram_bot_service)
-        monitor_manager.autostart_from_db()
+        await asyncio.to_thread(monitor_manager.autostart_from_db)
         await telegram_bot_service.start()
     else:
         monitor_manager.set_local_manager(None)
         telegram_bot_service.set_local_bot(None)
-        monitor_manager.autostart_from_db()
+        await asyncio.to_thread(monitor_manager.autostart_from_db)
 
     if config.has_redis:
         try:
@@ -560,7 +560,9 @@ async def access_gate_middleware(request: Request, call_next):
             if authorization.lower().startswith("bearer "):
                 token = authorization[7:].strip()
 
-        allowed = session_grants_access(admin_auth_manager.verify_session_token(token))
+        allowed = session_grants_access(
+            await asyncio.to_thread(admin_auth_manager.verify_session_token, token)
+        )
 
         if not allowed:
             provided_key = (
@@ -927,7 +929,7 @@ async def admin_login_page(
     Login-Seite (/login) für die Telegram-basierte Admin-Authentifizierung.
     """
     next_value = request.query_params.get("next")
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if session_payload:
         return RedirectResponse(
             url=_resolve_post_login_redirect(next_value, session_payload.get("role")),
@@ -992,7 +994,7 @@ async def admin_console(
     """
     Geschütztes Admin-Panel (/admin). Leitet ohne gültige Telegram-Session auf /login weiter.
     """
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if not session_payload:
         return RedirectResponse(url=_login_url(next_url="/admin"), status_code=302)
     if normalize_role(session_payload.get("role")) != ROLE_ADMIN or is_blocked(session_payload.get("is_allowed", True)):
@@ -1106,7 +1108,7 @@ async def site_analytics_page(
     """
     Geschützte Analyse-Seite (/site-analytics). Leitet ohne gültige Telegram-Session auf /login weiter.
     """
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if not session_payload:
         return RedirectResponse(url=_login_url(next_url="/site-analytics"), status_code=302)
     if not has_permission(session_payload, PERM_ANALYTICS_VIEW):
@@ -1139,7 +1141,7 @@ async def stats_page(
     Read-only Statistik-Dashboard fuer Moderatoren und Administratoren.
     Enthaelt bewusst keine Verwaltungs-, Loesch- oder Buchungsfunktionen.
     """
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if not session_payload:
         return RedirectResponse(url=_login_url(next_url="/stats"), status_code=302)
     if not has_permission(session_payload, PERM_ANALYTICS_VIEW):
@@ -1177,7 +1179,7 @@ async def donor_radar_page(
     """
     Geschützte Spender-Radar & Chatlog-Seite (/donor-radar). Leitet ohne gültige Telegram-Session auf /login weiter.
     """
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if not session_payload:
         return RedirectResponse(url=_login_url(next_url="/donor-radar"), status_code=302)
     if not has_permission(session_payload, PERM_RADAR_VIEW):
@@ -1211,7 +1213,7 @@ async def chat_intelligence_page(
     Chat-Intelligence & Wortwolken-Viewer (/chat-intelligence).
     Exklusiv hinter der Whitelist-Funktion geschützt.
     """
-    session_payload = verify_session_token(toktracker_admin_session)
+    session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if not session_payload:
         return RedirectResponse(url=_login_url(next_url="/chat-intelligence"), status_code=302)
 
@@ -1329,7 +1331,8 @@ async def api_auth_telegram_verify(
     payload: TelegramLoginVerifyPayload,
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
-    admin_label = admin_auth_manager.verify_code(
+    admin_label = await asyncio.to_thread(
+        admin_auth_manager.verify_code,
         code=payload.code,
         challenge_id=payload.challenge_id,
     )
@@ -1463,7 +1466,7 @@ async def api_auth_password(
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
     clean_pwd = payload.password.strip()
-    admin_label = admin_auth_manager.verify_code(clean_pwd)
+    admin_label = await asyncio.to_thread(admin_auth_manager.verify_code, clean_pwd)
     if not admin_label:
         raise HTTPException(
             status_code=401,
@@ -2005,7 +2008,7 @@ def api_miniapp_data(period: str = Query("24h", description="today | 24h | 7d | 
     streamers.sort(key=lambda x: (not x["is_live"], -x["eur_net"], -x["total_coins"]))
 
     # 3. Live aktive Battles aus den aktiven Workern (konsolidiert)
-    diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
+    diag = monitor_manager.get_all_diagnostics()
     live_battles = consolidate_live_battles(diag.get("workers", []), streamer_map)
 
     # 4. Kürzliche Battles
@@ -2155,7 +2158,7 @@ async def api_miniapp_auth_status(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ):
     token = extract_session_token(toktracker_admin_session, x_admin_session, authorization)
-    return _identity_from_session(verify_session_token(token))
+    return _identity_from_session(await asyncio.to_thread(verify_session_token, token))
 
 
 @app.get(
@@ -2251,7 +2254,8 @@ async def api_miniapp_auth_request_otp(request: Request):
     dependencies=[Depends(_rate_limited("miniapp_verify_otp", 10, AUTH_LIMIT_WINDOW))],
 )
 async def api_miniapp_auth_verify_otp(request: Request, payload: MiniAppVerifyCodeRequest, response: Response):
-    admin_label = admin_auth_manager.verify_code(
+    admin_label = await asyncio.to_thread(
+        admin_auth_manager.verify_code,
         code=payload.code,
         challenge_id=payload.challenge_id,
     )
@@ -2408,7 +2412,7 @@ def api_overview(
         s["is_tracking_active"] = monitor_manager.is_tracking(uname)
         s["monitor_status"] = monitor_manager.get_status(uname)
         s["worker_diagnostics"] = monitor_manager.get_worker_diagnostics(uname)
-    sys_diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
+    sys_diag = monitor_manager.get_all_diagnostics()
     sys_diag["telegram_bot"] = telegram_bot_service.get_diagnostics()
     data["system"] = sys_diag
     data["gift_catalog"] = TIKTOK_GIFT_CATALOG
