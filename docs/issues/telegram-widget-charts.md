@@ -1,6 +1,6 @@
 # Telegram HTML-Widget-Charts für Einnahmen, Radar & Live-Reports
 
-**GitHub-Issue:** [#14](https://github.com/protocatzk/toktracker/issues/14)
+**GitHub-Issue:** [#14](https://github.com/positroniumlabs/toktracker/issues/14)
 **Status:** Phase A umgesetzt · Phasen B/C geplant (blockiert durch Telegram-Rollout)
 **Bereich:** Telegram-Bot, Analytics
 **Bot-API:** 10.4 (HTML-Widgets, veröffentlicht am 09.11.2026)
