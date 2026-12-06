@@ -22,6 +22,7 @@ PREFIX_HEARTBEAT_INGEST = "tt:hb:ingest:"      # tt:hb:ingest:<instance_id> -> I
 KEY_HEARTBEAT_BOT = "tt:hb:bot"
 KEY_HEARTBEAT_SCHEDULER = "tt:hb:scheduler"
 KEY_SIGN_RATE_LIMIT = "tt:ratelimit:sign"      # Unix-Timestamp, bis zu dem die Sign-API pausiert
+KEY_EULER_FALLBACK_UNTIL = "tt:ratelimit:euler_fallback_until"  # Unix-Timestamp, bis zu dem der lokale Fallback-Signer aktiv ist
 
 # Leader Locks
 LOCK_BOT = "tt:lock:bot:leader"

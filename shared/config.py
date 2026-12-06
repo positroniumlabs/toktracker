@@ -158,6 +158,9 @@ class AppConfig:
 
     # EulerStream Sign-API-Key (wird von TikTokLive intern für WebSocket-Signierung genutzt)
     tiktok_sign_api_key: str = os.getenv("TIKTOK_SIGN_API_KEY", "").strip()
+    # Optionaler lokaler Fallback-Signer (z.B. http://signer:8080), wenn EulerStream 429 meldet
+    tiktok_fallback_sign_url: str = os.getenv("TIKTOK_FALLBACK_SIGN_URL", "").strip().rstrip("/")
+    tiktok_euler_cooldown_seconds: int = int(os.getenv("TIKTOK_EULER_COOLDOWN_SECONDS", "1800"))
 
     # Optionale Proxies
     tiktok_web_proxy: Optional[str] = os.getenv("TIKTOK_WEB_PROXY", "").strip() or None
@@ -359,6 +362,10 @@ class AppConfig:
         return bool(self.tiktok_sign_api_key)
 
     @property
+    def has_fallback_sign_url(self) -> bool:
+        return bool(self.tiktok_fallback_sign_url)
+
+    @property
     def effective_ws_proxy(self) -> Optional[str]:
         """WS-Proxy mit Fallback auf den HTTP-Proxy (falls nur einer konfiguriert ist)."""
         return self.tiktok_ws_proxy or self.tiktok_web_proxy
@@ -404,6 +411,7 @@ class AppConfig:
             "tiktok_session_masked": _mask_secret(self.tiktok_session_id),
             "tiktok_target_idc": self.tiktok_target_idc if self.has_tiktok_session else "",
             "has_sign_api_key": self.has_sign_api_key,
+            "has_fallback_sign_url": self.has_fallback_sign_url,
             "sign_api_key_masked": _mask_secret(self.tiktok_sign_api_key),
             "access_gate": self.access_gate,
             "landing_page_enabled": self.landing_page_enabled,

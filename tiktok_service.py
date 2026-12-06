@@ -256,7 +256,12 @@ from database import (  # noqa: E402
     update_streamer_runtime_state,
 )
 from shared.bus import get_bus  # noqa: E402
-from shared.contracts import CHANNEL_LIVE_STATUS, EVENT_LIVE_STATUS, KEY_SIGN_RATE_LIMIT  # noqa: E402
+from shared.contracts import (  # noqa: E402
+    CHANNEL_LIVE_STATUS,
+    EVENT_LIVE_STATUS,
+    KEY_EULER_FALLBACK_UNTIL,
+    KEY_SIGN_RATE_LIMIT,
+)
 
 logger = logging.getLogger("tiktok_service")
 if not logger.handlers:
@@ -536,7 +541,41 @@ def _update_global_gift_catalog(items: Dict[int, Tuple[str, int, str]]) -> None:
 # ---------------------------------------------------------------------------
 # Globaler Sign-API-Cooldown (Redis, damit nicht alle Worker gleichzeitig retryen)
 # ---------------------------------------------------------------------------
+_euler_fallback_until_mono: float = 0.0
+
+
+def _euler_fallback_remaining() -> int:
+    if not config.has_fallback_sign_url:
+        return 0
+    if config.has_redis:
+        try:
+            raw = get_bus().get_kv_sync(KEY_EULER_FALLBACK_UNTIL)
+            if raw:
+                return max(0, int(raw) - int(time.time()))
+        except Exception:
+            pass
+    return max(0, int(_euler_fallback_until_mono - time.monotonic()))
+
+
+def _activate_euler_fallback(seconds: int) -> int:
+    global _euler_fallback_until_mono
+    ttl = max(60, min(86400, int(seconds)))
+    _euler_fallback_until_mono = max(_euler_fallback_until_mono, time.monotonic() + ttl)
+    if config.has_redis:
+        try:
+            get_bus().set_kv_sync(
+                KEY_EULER_FALLBACK_UNTIL,
+                str(int(time.time()) + ttl),
+                ttl=ttl + 5,
+            )
+        except Exception as exc:
+            logger.debug("Euler-Fallback-Status konnte nicht gesetzt werden: %s", exc)
+    return ttl
+
+
 def _sign_cooldown_remaining() -> int:
+    if _euler_fallback_remaining() > 0:
+        return 0
     if not config.has_redis:
         return 0
     try:
@@ -846,7 +885,7 @@ class StreamerWorker:
             except Exception:
                 pass
 
-    def _create_configured_client(self) -> Any:
+    def _create_configured_client(self, use_fallback_signer: bool = False) -> Any:
         """
         Erstellt eine TikTokLiveClient-Instanz und injiziert Session-Cookies
         (`sessionid` + `tt-target-idc`) sowie optionale Proxies aus der .env / Umgebung.
@@ -864,14 +903,25 @@ class StreamerWorker:
         if config.tiktok_ws_ping_timeout > 0:
             ws_kwargs["ping_timeout"] = config.tiktok_ws_ping_timeout
 
+        fallback_active = bool(use_fallback_signer and config.has_fallback_sign_url)
+        web_kwargs: Optional[Dict[str, Any]] = None
+        if fallback_active:
+            web_kwargs = {
+                "signer_kwargs": {
+                    "sign_api_base": config.tiktok_fallback_sign_url,
+                    "sign_api_key": "",
+                }
+            }
+
         client = TikTokLiveClient(
             unique_id=f"@{self.username}",
             web_proxy=web_proxy,
             ws_proxy=ws_proxy,
+            web_kwargs=web_kwargs,
             ws_kwargs=ws_kwargs,
         )
         with self._lock:
-            self.diag.transport = "tiktoklive"
+            self.diag.transport = "tiktoklive+fallback_signer" if fallback_active else "tiktoklive"
         if ws_proxy_url:
             self._log(
                 "INFO",
@@ -959,7 +1009,8 @@ class StreamerWorker:
                 auto_monitor=self.diag.auto_reconnect,
             )
 
-            client = self._create_configured_client()
+            use_fallback = await asyncio.to_thread(_euler_fallback_remaining) > 0
+            client = self._create_configured_client(use_fallback_signer=use_fallback)
             with self._lock:
                 self._client = client
                 self._stall_detected = False
@@ -1105,25 +1156,40 @@ class StreamerWorker:
                         next_delay = await self._offline_poll_seconds_async()
 
                 elif reason == DisconnectReason.RATE_LIMIT:
-                    self._sign_rate_limit_streak += 1
-                    cooldown = sign_cooldown_seconds(
-                        exc,
-                        config.tiktok_sign_cooldown,
-                        streak=self._sign_rate_limit_streak,
-                        maximum=config.tiktok_sign_cooldown_max,
-                    )
-                    _set_sign_cooldown(cooldown)
-                    failures += 1
-                    with self._lock:
-                        self.diag.sign_rate_limited += 1
-                        self.diag.reconnect_attempts = failures
-                        self.diag.state = "backoff"
-                    self._log(
-                        "ERROR",
-                        f"Sign-API-Rate-Limit – globaler Cooldown {cooldown}s "
-                        f"(Serie: {self._sign_rate_limit_streak}).",
-                    )
-                    next_delay = max(float(cooldown), policy.delay(failures))
+                    if not use_fallback and config.has_fallback_sign_url:
+                        fallback_ttl = await asyncio.to_thread(
+                            _activate_euler_fallback,
+                            config.tiktok_euler_cooldown_seconds,
+                        )
+                        with self._lock:
+                            self.diag.sign_rate_limited += 1
+                            self.diag.state = "reconnecting"
+                        self._log(
+                            "WARNING",
+                            f"EulerStream Sign-API-Rate-Limit – wechsle für {fallback_ttl}s "
+                            f"auf lokalen Fallback-Signer ({config.tiktok_fallback_sign_url}).",
+                        )
+                        next_delay = random.uniform(1.0, 3.0)
+                    else:
+                        self._sign_rate_limit_streak += 1
+                        cooldown = sign_cooldown_seconds(
+                            exc,
+                            config.tiktok_sign_cooldown,
+                            streak=self._sign_rate_limit_streak,
+                            maximum=config.tiktok_sign_cooldown_max,
+                        )
+                        _set_sign_cooldown(cooldown)
+                        failures += 1
+                        with self._lock:
+                            self.diag.sign_rate_limited += 1
+                            self.diag.reconnect_attempts = failures
+                            self.diag.state = "backoff"
+                        self._log(
+                            "ERROR",
+                            f"Sign-API-Rate-Limit – globaler Cooldown {cooldown}s "
+                            f"(Serie: {self._sign_rate_limit_streak}).",
+                        )
+                        next_delay = max(float(cooldown), policy.delay(failures))
 
                 elif reason == DisconnectReason.AUTH:
                     failures += 1
