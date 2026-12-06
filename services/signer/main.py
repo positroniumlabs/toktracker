@@ -210,15 +210,24 @@ class PlaywrightSigner:
 
             res = await page.evaluate(
                 """async (url) => {
-                    const resp = await fetch(url, {
-                        method: 'GET',
-                        credentials: 'include',
+                    return await new Promise((resolve, reject) => {
+                        const xhr = new XMLHttpRequest();
+                        xhr.open('GET', url, true);
+                        xhr.responseType = 'arraybuffer';
+                        xhr.withCredentials = true;
+                        xhr.timeout = 15000;
+                        xhr.onload = () => {
+                            const buf = xhr.response ? new Uint8Array(xhr.response) : new Uint8Array(0);
+                            resolve({
+                                status: xhr.status || 0,
+                                finalUrl: xhr.responseURL || url,
+                                bytes: Array.from(buf),
+                            });
+                        };
+                        xhr.onerror = () => resolve({ status: xhr.status || 0, error: 'xhr_error', bytes: [] });
+                        xhr.ontimeout = () => resolve({ status: 408, error: 'xhr_timeout', bytes: [] });
+                        xhr.send();
                     });
-                    const buf = await resp.arrayBuffer();
-                    return {
-                        status: resp.status,
-                        bytes: Array.from(new Uint8Array(buf)),
-                    };
                 }""",
                 target_url,
             )
