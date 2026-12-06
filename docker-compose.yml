@@ -142,14 +142,11 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
-      - TIKTOK_FALLBACK_SIGN_URL=${TIKTOK_FALLBACK_SIGN_URL:-http://signer:8080}
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-      signer:
-        condition: service_started
     networks:
       - toktracker_net
     healthcheck:
@@ -157,37 +154,6 @@ services:
       interval: 60s
       timeout: 10s
       start_period: 30s
-      retries: 3
-
-  # ============================================================================
-  # 3b. Self-Hosted Playwright Sign-Service (Fallback für EulerStream)
-  # ============================================================================
-  signer:
-    build:
-      context: .
-      dockerfile: services/signer/Dockerfile
-    container_name: toktracker_signer
-    restart: unless-stopped
-    cpus: "0.50"
-    mem_limit: 512m
-    logging: *default-logging
-    labels:
-      - autoheal=true
-    stop_grace_period: 15s
-    expose:
-      - "8080"
-    env_file:
-      - .env
-    environment:
-      - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
-      - TZ=${APP_TIMEZONE:-Europe/Berlin}
-    networks:
-      - toktracker_net
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
-      interval: 60s
-      timeout: 10s
-      start_period: 25s
       retries: 3
 
   # ============================================================================

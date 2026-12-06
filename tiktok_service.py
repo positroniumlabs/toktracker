@@ -305,9 +305,8 @@ def _prewarm_tiktok_proto_schemas() -> None:
 
 _prewarm_tiktok_proto_schemas()
 
-# Falls ein EulerStream Sign-API-Key in .env / Umgebungsvariablen hinterlegt ist, global setzen
-if TIKTOKLIVE_AVAILABLE and WebDefaults is not None and config.has_sign_api_key:
-    WebDefaults.tiktok_sign_api_key = config.tiktok_sign_api_key
+# Hinweis: TIKTOK_SIGN_API_KEY wird pro Client in _create_configured_client()
+# übergeben, damit der Fallback-Modus bei Rate-Limit anonym (ohne Key) laufen kann.
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -545,7 +544,7 @@ _euler_fallback_until_mono: float = 0.0
 
 
 def _euler_fallback_remaining() -> int:
-    if not config.has_fallback_sign_url:
+    if not config.has_sign_api_key and not config.has_fallback_sign_url:
         return 0
     if config.has_redis:
         try:
@@ -903,13 +902,19 @@ class StreamerWorker:
         if config.tiktok_ws_ping_timeout > 0:
             ws_kwargs["ping_timeout"] = config.tiktok_ws_ping_timeout
 
-        fallback_active = bool(use_fallback_signer and config.has_fallback_sign_url)
+        fallback_active = bool(use_fallback_signer and (config.has_sign_api_key or config.has_fallback_sign_url))
         web_kwargs: Optional[Dict[str, Any]] = None
         if fallback_active:
+            fallback_base = config.tiktok_fallback_sign_url or "https://tiktok.eulerstream.com"
             web_kwargs = {
                 "signer_kwargs": {
-                    "sign_api_base": config.tiktok_fallback_sign_url,
-                    "sign_api_key": "",
+                    "sign_api_base": fallback_base,
+                }
+            }
+        elif config.has_sign_api_key:
+            web_kwargs = {
+                "signer_kwargs": {
+                    "sign_api_key": config.tiktok_sign_api_key,
                 }
             }
 
@@ -921,7 +926,7 @@ class StreamerWorker:
             ws_kwargs=ws_kwargs,
         )
         with self._lock:
-            self.diag.transport = "tiktoklive+fallback_signer" if fallback_active else "tiktoklive"
+            self.diag.transport = "tiktoklive+anon_fallback" if fallback_active else "tiktoklive"
         if ws_proxy_url:
             self._log(
                 "INFO",
@@ -934,13 +939,16 @@ class StreamerWorker:
                 if pat not in client.parse_error_ignorelist:
                     client.parse_error_ignorelist.append(pat)
 
-        if config.has_tiktok_session:
+        if config.has_tiktok_session and not fallback_active:
             client.web.set_session(
                 session_id=config.tiktok_session_id,
                 tt_target_idc=config.tiktok_target_idc or "eu-ttp2",
             )
             with self._lock:
                 self.diag.authenticated_session = True
+        else:
+            with self._lock:
+                self.diag.authenticated_session = False
         return client
 
     async def _start_client_with_age_bypass(self, client: Any) -> Any:
@@ -952,7 +960,7 @@ class StreamerWorker:
         - Falls trotz Session ein `AgeRestrictedError` beim Abrufen der Room-Info auftritt,
           fällt der Worker automatisch auf `fetch_room_info=False` zurück.
         """
-        use_room_info = bool(config.has_tiktok_session)
+        use_room_info = bool(client.web.cookies.get("sessionid"))
         fetch_gifts = not _gift_catalog_is_fresh()
         try:
             return await client.start(
@@ -1156,7 +1164,7 @@ class StreamerWorker:
                         next_delay = await self._offline_poll_seconds_async()
 
                 elif reason == DisconnectReason.RATE_LIMIT:
-                    if not use_fallback and config.has_fallback_sign_url:
+                    if not use_fallback and (config.has_sign_api_key or config.has_fallback_sign_url):
                         fallback_ttl = await asyncio.to_thread(
                             _activate_euler_fallback,
                             config.tiktok_euler_cooldown_seconds,
@@ -1164,10 +1172,11 @@ class StreamerWorker:
                         with self._lock:
                             self.diag.sign_rate_limited += 1
                             self.diag.state = "reconnecting"
+                        fallback_target = config.tiktok_fallback_sign_url or "https://tiktok.eulerstream.com (anonym)"
                         self._log(
                             "WARNING",
                             f"EulerStream Sign-API-Rate-Limit – wechsle für {fallback_ttl}s "
-                            f"auf lokalen Fallback-Signer ({config.tiktok_fallback_sign_url}).",
+                            f"auf Fallback-Signer ({fallback_target}).",
                         )
                         next_delay = random.uniform(1.0, 3.0)
                     else:
