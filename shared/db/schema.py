@@ -63,30 +63,6 @@ def _ensure_index(conn: MariaDBConnection, table: str, index_name: str, columns_
         except Exception as exc:  # noqa: BLE001
             if not _ddl_error_is_duplicate(exc):
                 raise
-
-
-def _ensure_datetime_column(
-    conn: MariaDBConnection,
-    table: str,
-    column: str,
-    nullable: bool = False,
-) -> None:
-    """Migriert VARCHAR-Zeitstempel-Spalten idempotent auf natives DATETIME."""
-    row = conn.execute(
-        """
-        SELECT DATA_TYPE
-        FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?
-        """,
-        (config.mysql_database, table, column),
-    ).fetchone()
-    if not row or str(row[0]).lower() == "datetime":
-        return
-    if nullable:
-        conn.execute(f"UPDATE {table} SET {column} = NULL WHERE {column} = ''")
-    null_sql = "NULL" if nullable else "NOT NULL"
-    conn.execute(f"ALTER TABLE {table} MODIFY COLUMN {column} DATETIME {null_sql}")
-    logger.info("Spalte %s.%s auf DATETIME (%s) migriert.", table, column, null_sql)
             logger.info("Index %s auf %s existiert bereits (Parallel-Start).", index_name, table)
 
 
@@ -758,9 +734,10 @@ def init_db(force: bool = False) -> None:
         acquired = False
         try:
             with lock_conn.cursor() as cur:
-                cur.execute("SELECT GET_LOCK(%s, 60)", (lock_name,))
+                cur.execute("SELECT GET_LOCK(%s, 60) AS acquired", (lock_name,))
                 row = cur.fetchone()
-                acquired = bool(row and int(row[0] or 0) == 1)
+                val = row["acquired"] if isinstance(row, dict) else (row[0] if row else 0)
+                acquired = bool(int(val or 0) == 1)
 
             _init_schema()
 

@@ -273,6 +273,8 @@ class TestSupervisorReconnect(unittest.IsolatedAsyncioTestCase):
         worker = StreamerWorker(streamer_id=5, username="@offline_state")
         client = self.FakeClient()
         with (
+            patch("tiktok_service.config.tiktok_sign_api_key", ""),
+            patch("tiktok_service.config.tiktok_fallback_sign_url", ""),
             patch.object(worker, "_create_configured_client", return_value=client),
             patch.object(
                 worker,
@@ -290,6 +292,8 @@ class TestSupervisorReconnect(unittest.IsolatedAsyncioTestCase):
         worker = StreamerWorker(streamer_id=6, username="@rate_limit_state")
         client = self.FakeClient()
         with (
+            patch("tiktok_service.config.tiktok_sign_api_key", ""),
+            patch("tiktok_service.config.tiktok_fallback_sign_url", ""),
             patch.object(worker, "_create_configured_client", return_value=client),
             patch.object(
                 worker,
