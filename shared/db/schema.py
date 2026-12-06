@@ -63,6 +63,30 @@ def _ensure_index(conn: MariaDBConnection, table: str, index_name: str, columns_
         except Exception as exc:  # noqa: BLE001
             if not _ddl_error_is_duplicate(exc):
                 raise
+
+
+def _ensure_datetime_column(
+    conn: MariaDBConnection,
+    table: str,
+    column: str,
+    nullable: bool = False,
+) -> None:
+    """Migriert VARCHAR-Zeitstempel-Spalten idempotent auf natives DATETIME."""
+    row = conn.execute(
+        """
+        SELECT DATA_TYPE
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?
+        """,
+        (config.mysql_database, table, column),
+    ).fetchone()
+    if not row or str(row[0]).lower() == "datetime":
+        return
+    if nullable:
+        conn.execute(f"UPDATE {table} SET {column} = NULL WHERE {column} = ''")
+    null_sql = "NULL" if nullable else "NOT NULL"
+    conn.execute(f"ALTER TABLE {table} MODIFY COLUMN {column} DATETIME {null_sql}")
+    logger.info("Spalte %s.%s auf DATETIME (%s) migriert.", table, column, null_sql)
             logger.info("Index %s auf %s existiert bereits (Parallel-Start).", index_name, table)
 
 
@@ -83,6 +107,30 @@ def _drop_index(conn: MariaDBConnection, table: str, index_name: str) -> None:
         except Exception as exc:  # noqa: BLE001
             if not _ddl_error_is_duplicate(exc):
                 raise
+
+
+def _ensure_datetime_column(
+    conn: MariaDBConnection,
+    table: str,
+    column: str,
+    nullable: bool = False,
+) -> None:
+    """Migriert VARCHAR-Zeitstempel-Spalten idempotent auf natives DATETIME."""
+    row = conn.execute(
+        """
+        SELECT DATA_TYPE
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?
+        """,
+        (config.mysql_database, table, column),
+    ).fetchone()
+    if not row or str(row[0]).lower() == "datetime":
+        return
+    if nullable:
+        conn.execute(f"UPDATE {table} SET {column} = NULL WHERE {column} = ''")
+    null_sql = "NULL" if nullable else "NOT NULL"
+    conn.execute(f"ALTER TABLE {table} MODIFY COLUMN {column} DATETIME {null_sql}")
+    logger.info("Spalte %s.%s auf DATETIME (%s) migriert.", table, column, null_sql)
 
 
 def _init_schema() -> None:
@@ -163,8 +211,8 @@ def _init_schema() -> None:
                 streamer_id BIGINT NOT NULL,
                 room_id VARCHAR(128),
                 title VARCHAR(512) DEFAULT '',
-                started_at VARCHAR(64) NOT NULL,
-                ended_at VARCHAR(64),
+                started_at DATETIME NOT NULL,
+                ended_at DATETIME NULL,
                 peak_viewers INT DEFAULT 0,
                 last_fan_tickets BIGINT DEFAULT 0,
                 status VARCHAR(32) DEFAULT 'active',
@@ -197,7 +245,7 @@ def _init_schema() -> None:
                 usd_gross DECIMAL(14,4) NOT NULL,
                 eur_gross DECIMAL(14,4) NOT NULL,
                 source VARCHAR(64) DEFAULT 'tiktoklive',
-                created_at VARCHAR(64) NOT NULL,
+                created_at DATETIME NOT NULL,
                 CONSTRAINT fk_gifts_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE,
                 CONSTRAINT fk_gifts_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -243,7 +291,6 @@ def _init_schema() -> None:
                 sender_nickname VARCHAR(255) DEFAULT '',
                 is_super_fan TINYINT NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, streamer_id, sender_username),
-                KEY idx_gift_daily_sender_sender (day, sender_username),
                 KEY idx_gift_daily_sender_streamer (streamer_id, day),
                 KEY idx_gift_daily_sender_cover (
                     day, sender_username, total_coins, gifts_sent, events_count,
@@ -380,7 +427,6 @@ def _init_schema() -> None:
                 created_by VARCHAR(191) DEFAULT '',
                 created_at VARCHAR(64) NOT NULL,
                 UNIQUE KEY uq_telegram_user_permission (user_id, permission),
-                KEY idx_telegram_user_permissions_user (user_id),
                 CONSTRAINT fk_tg_user_permissions_user
                     FOREIGN KEY (user_id) REFERENCES telegram_users(id) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -397,8 +443,8 @@ def _init_schema() -> None:
                 opponent_username VARCHAR(191) DEFAULT '',
                 opponent_display_name VARCHAR(255) DEFAULT '',
                 opponent_avatar_url TEXT,
-                started_at VARCHAR(64) NOT NULL,
-                ended_at VARCHAR(64),
+                started_at DATETIME NOT NULL,
+                ended_at DATETIME NULL,
                 duration_seconds INT DEFAULT 300,
                 streamer_score INT DEFAULT 0,
                 opponent_score INT DEFAULT 0,
@@ -416,7 +462,7 @@ def _init_schema() -> None:
                 eur_gross DECIMAL(14,4) DEFAULT 0.0000,
                 status VARCHAR(32) DEFAULT 'active',
                 raw_data_json MEDIUMTEXT,
-                created_at VARCHAR(64) NOT NULL,
+                created_at DATETIME NOT NULL,
                 CONSTRAINT fk_battles_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE,
                 CONSTRAINT fk_battles_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -476,7 +522,7 @@ def _init_schema() -> None:
                 referrer VARCHAR(512) DEFAULT '',
                 status_code INT DEFAULT 200,
                 response_time_ms DOUBLE DEFAULT 0.0,
-                created_at VARCHAR(64) NOT NULL
+                created_at DATETIME NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
@@ -509,7 +555,7 @@ def _init_schema() -> None:
                 comment TEXT NOT NULL,
                 is_whale TINYINT DEFAULT 0,
                 whale_tier VARCHAR(32) DEFAULT '',
-                created_at VARCHAR(64) NOT NULL,
+                created_at DATETIME NOT NULL,
                 CONSTRAINT fk_chat_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE,
                 CONSTRAINT fk_chat_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -543,7 +589,7 @@ def _init_schema() -> None:
                 api_key_name VARCHAR(64) DEFAULT '',
                 is_external TINYINT NOT NULL DEFAULT 1,
                 query_params VARCHAR(500) DEFAULT '',
-                created_at VARCHAR(64) NOT NULL
+                created_at DATETIME NOT NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
@@ -590,7 +636,7 @@ def _init_schema() -> None:
         # 5ms). (streamer_id, created_at) deckt Per-Streamer-Zeitraeume, die
         # die created_at-Composites nicht abdecken.
         _ensure_index(conn, "gift_events", "idx_gift_events_created", "created_at")
-        _ensure_index(conn, "gift_events", "idx_gift_events_streamer_date", "streamer_id, created_at")
+        _drop_index(conn, "gift_events", "idx_gift_events_streamer_date")
         _ensure_index(
             conn,
             "gift_events",
@@ -622,6 +668,7 @@ def _init_schema() -> None:
         _ensure_index(conn, "tiktok_battles", "idx_battles_battle_id", "battle_id")
         _ensure_index(conn, "tiktok_battles", "idx_battles_result", "result")
         _ensure_index(conn, "tiktok_battles", "idx_battles_opponent", "opponent_username")
+        _drop_index(conn, "gift_daily_sender", "idx_gift_daily_sender_sender")
         _ensure_index(
             conn,
             "gift_daily_sender",
@@ -630,8 +677,9 @@ def _init_schema() -> None:
             "usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high",
         )
         _ensure_index(conn, "streamer_alerts", "idx_streamer_alerts_chat", "chat_id")
-        _ensure_index(conn, "streamer_group_members", "idx_group_members_group", "group_id")
+        _drop_index(conn, "streamer_group_members", "idx_group_members_group")
         _ensure_index(conn, "streamer_group_members", "idx_group_members_streamer", "streamer_id")
+        _drop_index(conn, "telegram_user_permissions", "idx_telegram_user_permissions_user")
         _ensure_index(conn, "page_views", "idx_page_views_created", "created_at")
         _ensure_index(conn, "page_views", "idx_page_views_path", "path")
         _ensure_index(conn, "page_views", "idx_page_views_visitor", "visitor_hash, created_at")
@@ -642,12 +690,25 @@ def _init_schema() -> None:
         _ensure_index(conn, "chat_messages", "idx_chat_messages_username", "username")
         _ensure_index(conn, "chat_messages", "idx_chat_messages_whale", "is_whale, streamer_id")
         _ensure_index(conn, "chat_messages", "idx_chat_messages_session", "session_id")
-        _ensure_index(conn, "donor_crm", "idx_donor_crm_username", "username")
+        _drop_index(conn, "donor_crm", "idx_donor_crm_username")
         _ensure_index(conn, "donor_crm", "idx_donor_crm_vip", "is_vip")
         _ensure_index(conn, "api_calls", "idx_api_calls_created", "created_at")
         _ensure_index(conn, "api_calls", "idx_api_calls_endpoint", "endpoint")
         _ensure_index(conn, "api_calls", "idx_api_calls_external", "is_external, created_at")
         _ensure_index(conn, "api_calls", "idx_api_calls_status", "status_code")
+
+        for tbl, col, nullable in (
+            ("stream_sessions", "started_at", False),
+            ("stream_sessions", "ended_at", True),
+            ("gift_events", "created_at", False),
+            ("tiktok_battles", "started_at", False),
+            ("tiktok_battles", "ended_at", True),
+            ("tiktok_battles", "created_at", False),
+            ("page_views", "created_at", False),
+            ("chat_messages", "created_at", False),
+            ("api_calls", "created_at", False),
+        ):
+            _ensure_datetime_column(conn, tbl, col, nullable=nullable)
 
 
         # Bestehende Legacy-Zeilen ohne Bandbreite: exakter Wert als Unter-/Obergrenze.
@@ -689,61 +750,81 @@ def init_db(force: bool = False) -> None:
     with _db_init_lock:
         if _db_initialized and not force:
             return
-        _init_schema()
-
-        with get_db() as conn:
-            for k, v in DEFAULT_SETTINGS.items():
-                conn.execute(
-                    "INSERT IGNORE INTO settings (`key`, `value`) VALUES (?, ?)", (k, v)
-                )
-
-            # Initiale Admins/Whitelist-User aus der .env synchronisieren
-            now = datetime.now().isoformat(timespec="seconds")
-            for tg_id in config.env_allowed_telegram_ids:
-                existing = conn.execute(
-                    "SELECT id FROM telegram_users WHERE telegram_id = ?", (tg_id,)
-                ).fetchone()
-                if existing:
-                    conn.execute(
-                        "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
-                        (existing["id"],),
-                    )
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
-                        VALUES (?, '', 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
-                        """,
-                        (tg_id, now, now),
-                    )
-
-            for tg_uname in config.env_allowed_telegram_usernames:
-                existing = conn.execute(
-                    "SELECT id FROM telegram_users WHERE LOWER(username) = LOWER(?)",
-                    (tg_uname,),
-                ).fetchone()
-                if existing:
-                    conn.execute(
-                        "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
-                        (existing["id"],),
-                    )
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
-                        VALUES (NULL, ?, 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
-                        """,
-                        (tg_uname.lower(), now, now),
-                    )
-
-        # Default-Revenue-Profile anlegen und Streamer ohne Profil zuordnen.
-        # Mehrere Container können init_db() parallel ausführen; MySQL kann
-        # dabei mit "Record has changed since last read" (1020) antworten.
-        # Das ist unkritisch, weil ein anderer Prozess die Zuordnung abschließt.
-        from shared.db.revenue import ensure_revenue_profiles
-
+        # Schema-Migrationen + Revenue-Profile über MariaDB-Lock serialisieren,
+        # damit parallele Container-Starts (app, ingest, bot, scheduler) nicht
+        # mit Error 1020 ("Record has changed since last read") kollidieren.
+        lock_name = f"toktracker_init_db_{config.mysql_database}"
+        lock_conn = _open_connection(include_db=False)
+        acquired = False
         try:
-            ensure_revenue_profiles()
-        except Exception as exc:
-            logger.warning("Revenue-Profile konnten nicht vollständig initialisiert werden: %s", exc)
+            with lock_conn.cursor() as cur:
+                cur.execute("SELECT GET_LOCK(%s, 60)", (lock_name,))
+                row = cur.fetchone()
+                acquired = bool(row and int(row[0] or 0) == 1)
+
+            _init_schema()
+
+            with get_db() as conn:
+                for k, v in DEFAULT_SETTINGS.items():
+                    conn.execute(
+                        "INSERT IGNORE INTO settings (`key`, `value`) VALUES (?, ?)", (k, v)
+                    )
+
+                # Initiale Admins/Whitelist-User aus der .env synchronisieren
+                now = datetime.now().isoformat(timespec="seconds")
+                for tg_id in config.env_allowed_telegram_ids:
+                    existing = conn.execute(
+                        "SELECT id FROM telegram_users WHERE telegram_id = ?", (tg_id,)
+                    ).fetchone()
+                    if existing:
+                        conn.execute(
+                            "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
+                            (existing["id"],),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
+                            VALUES (?, '', 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
+                            """,
+                            (tg_id, now, now),
+                        )
+
+                for tg_uname in config.env_allowed_telegram_usernames:
+                    existing = conn.execute(
+                        "SELECT id FROM telegram_users WHERE LOWER(username) = LOWER(?)",
+                        (tg_uname,),
+                    ).fetchone()
+                    if existing:
+                        conn.execute(
+                            "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
+                            (existing["id"],),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
+                            VALUES (NULL, ?, 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
+                            """,
+                            (tg_uname.lower(), now, now),
+                        )
+                conn.commit()
+
+                from shared.db.revenue import ensure_revenue_profiles
+
+                try:
+                    ensure_revenue_profiles()
+                except Exception as exc:
+                    logger.warning("Revenue-Profile konnten nicht vollständig initialisiert werden: %s", exc)
+        finally:
+            if acquired:
+                try:
+                    with lock_conn.cursor() as cur:
+                        cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+                except Exception:
+                    pass
+            try:
+                lock_conn.close()
+            except Exception:
+                pass
         _db_initialized = True

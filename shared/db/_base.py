@@ -51,10 +51,17 @@ class DBRow(dict):
     """
 
     def __init__(self, data: Dict[str, Any]) -> None:
-        # MariaDB liefert DECIMAL-Spalten als Decimal. Für die restliche
-        # Anwendung (und für JSON-Ausgaben) wird zentral auf float normalisiert.
+        # MariaDB liefert DECIMAL-Spalten als Decimal und DATETIME als datetime.
+        # Für die restliche Anwendung (und für JSON-Ausgaben) wird zentral auf
+        # float bzw. ISO-8601-String normalisiert.
         normalized = {
-            key: float(value) if isinstance(value, Decimal) else value
+            key: (
+                float(value)
+                if isinstance(value, Decimal)
+                else value.isoformat(timespec="seconds")
+                if isinstance(value, datetime)
+                else value
+            )
             for key, value in data.items()
         }
         super().__init__(normalized)

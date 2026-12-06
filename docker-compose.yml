@@ -14,8 +14,6 @@ services:
     container_name: toktracker_redis
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
-    cpus: "0.20"
-    mem_limit: 160m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -68,8 +66,6 @@ services:
     container_name: toktracker_app
     restart: unless-stopped
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--loop", "uvloop"]
-    cpus: "0.40"
-    mem_limit: 384m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -123,8 +119,6 @@ services:
     # bei Bedarf horizontal über replicas skalierbar.
     deploy:
       replicas: 1
-    cpus: "0.60"
-    mem_limit: 768m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -165,8 +159,6 @@ services:
       dockerfile: Dockerfile
     container_name: toktracker_bot
     restart: unless-stopped
-    cpus: "0.15"
-    mem_limit: 256m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -209,8 +201,6 @@ services:
       dockerfile: Dockerfile
     container_name: toktracker_scheduler
     restart: unless-stopped
-    cpus: "0.15"
-    mem_limit: 200m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -248,8 +238,6 @@ services:
     image: mariadb:11.8
     container_name: toktracker_db
     restart: unless-stopped
-    cpus: "0.50"
-    mem_limit: 1024m
     logging: *default-logging
     labels:
       - autoheal=true
@@ -283,8 +271,6 @@ services:
     image: mariadb:11.8
     container_name: toktracker_db_backup
     restart: unless-stopped
-    cpus: "0.10"
-    mem_limit: 192m
     logging: *default-logging
     stop_grace_period: 30s
     entrypoint: ["bash", "/opt/db-backup.sh"]
@@ -313,8 +299,6 @@ services:
     image: willfarrell/autoheal:1.2.0
     container_name: toktracker_autoheal
     restart: unless-stopped
-    cpus: "0.10"
-    mem_limit: 64m
     logging: *default-logging
     environment:
       - AUTOHEAL_CONTAINER_LABEL=autoheal
