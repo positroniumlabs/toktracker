@@ -27,6 +27,7 @@ from shared.permissions import (
     PERM_BOT_RADAR_VIEW,
     PERM_BOT_SETTINGS_MANAGE,
     PERM_BOT_STREAMERS_MANAGE,
+    PERM_BOT_STREAMURL_VIEW,
     PERM_BOT_SYSTEM_VIEW,
     PERM_BOT_USERS_MANAGE,
     ROLE_ADMIN,
@@ -237,6 +238,17 @@ class TestBotRoleMatrix(unittest.TestCase):
         self.assertNotIn(PERM_BOT_COLLAGE_RENDER, permissions_for(ROLE_MODERATOR))
         self.assertTrue(bot_command_allowed("kollage", ROLE_ADMIN))
         self.assertFalse(bot_command_allowed("kollage", ROLE_MODERATOR))
+
+    def test_streamurl_command_uses_dedicated_capability(self):
+        self.assertEqual(
+            BOT_COMMAND_PERMISSIONS["streamurl"],
+            PERM_BOT_STREAMURL_VIEW,
+        )
+        self.assertIn(PERM_BOT_STREAMURL_VIEW, permissions_for(ROLE_ADMIN))
+        self.assertNotIn(PERM_BOT_STREAMURL_VIEW, permissions_for(ROLE_MODERATOR))
+        self.assertTrue(bot_command_allowed("streamurl", ROLE_ADMIN))
+        self.assertTrue(bot_command_allowed("streamurls", ROLE_ADMIN))
+        self.assertFalse(bot_command_allowed("streamurl", ROLE_MODERATOR))
 
 
 if __name__ == "__main__":

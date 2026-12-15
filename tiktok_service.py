@@ -434,6 +434,74 @@ KNOWN_GIFT_DIAMONDS: Dict[str, int] = {
 }
 
 
+async def fetch_live_stream_urls(username: str, room_id: str = "") -> Dict[str, Any]:
+    """
+    Fragt on-demand die aktuellen FLV- und HLS-Stream-URLs für einen Streamer ab.
+    Probiert zuerst anonym (um hostseitige Session-Blocklists zu umgehen) und fällt
+    bei AgeRestrictedError auf die konfigurierte TikTok-Session zurück.
+    """
+    clean_user = username.strip().lstrip("@").lower()
+    if not clean_user:
+        return {"ok": False, "error": "Ungültiger Username."}
+    if not TIKTOKLIVE_AVAILABLE or TikTokLiveClient is None:
+        return {"ok": False, "error": "TikTokLive ist nicht verfügbar."}
+
+    client_kwargs: Dict[str, Any] = {}
+    if config.tiktok_web_proxy:
+        client_kwargs["web_proxy"] = httpx.Proxy(config.tiktok_web_proxy)
+
+    async def _try_fetch(with_session: bool) -> Any:
+        c = TikTokLiveClient(unique_id=clean_user, **client_kwargs)
+        if with_session and config.has_tiktok_session:
+            c.web.set_session(
+                session_id=config.tiktok_session_id,
+                tt_target_idc=config.tiktok_target_idc or "eu-ttp2",
+            )
+        clean_rid = str(room_id or "").strip()
+        if clean_rid.isdigit():
+            return await c.web.fetch_room_info(room_id=int(clean_rid))
+        return await c.web.fetch_room_info(unique_id=clean_user)
+
+    info: Any = None
+    last_err: Optional[Exception] = None
+    try:
+        info = await _try_fetch(with_session=False)
+    except AgeRestrictedError as exc:
+        last_err = exc
+        if config.has_tiktok_session:
+            try:
+                info = await _try_fetch(with_session=True)
+                last_err = None
+            except Exception as exc2:
+                last_err = exc2
+    except Exception as exc:
+        last_err = exc
+        if config.has_tiktok_session:
+            try:
+                info = await _try_fetch(with_session=True)
+                last_err = None
+            except Exception as exc2:
+                last_err = exc2
+
+    if not isinstance(info, dict) or not info:
+        err_msg = str(last_err) if last_err else "Keine Room-Info verfügbar."
+        return {"ok": False, "username": clean_user, "error": err_msg}
+
+    urls = _extract_stream_urls(info)
+    owner = info.get("owner") or {}
+    display_name = owner.get("nickname") if isinstance(owner, dict) else ""
+    resolved_room_id = str(info.get("id") or info.get("id_str") or room_id or "").strip()
+    return {
+        "ok": bool(urls.get("flv_url") or urls.get("hls_url")),
+        "username": clean_user,
+        "display_name": str(display_name or clean_user),
+        "room_id": resolved_room_id,
+        "title": str(info.get("title") or "").strip(),
+        "flv_url": urls.get("flv_url", ""),
+        "hls_url": urls.get("hls_url", ""),
+    }
+
+
 def fetch_tiktok_user_info(username: str) -> Dict[str, Any]:
     """
     Fragt TikTok-Web-Endpoints (@username) ab, um Anzeigename, Avatar,

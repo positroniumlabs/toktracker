@@ -50,6 +50,7 @@ from database import (
     add_streamer_alert,
     build_streamer_bot_report,
     check_telegram_user_access,
+    get_active_stream_session,
     get_all_streamers_summary,
     get_dashboard_overview,
     get_db,
@@ -110,6 +111,7 @@ from shared.permissions import (
     PERM_BOT_RADAR_VIEW,
     PERM_BOT_SETTINGS_MANAGE,
     PERM_BOT_STREAMERS_MANAGE,
+    PERM_BOT_STREAMURL_VIEW,
     PERM_BOT_SYSTEM_VIEW,
     PERM_BOT_USERS_MANAGE,
     ROLE_USER,
@@ -120,7 +122,7 @@ from shared.permissions import (
 from shared.stream_links import sign_stream_token
 from shared.streamer_grid import build_streamer_grid
 from shared.widget_chart import build_chart_widget, format_coins, format_eur
-from tiktok_service import fetch_tiktok_user_info
+from tiktok_service import fetch_live_stream_urls, fetch_tiktok_user_info
 
 PICTURES_DIR = os.path.join(BASE_DIR, "pictures")
 WELCOME_BANNER_PATH = os.path.join(PICTURES_DIR, "welcome_banner.jpg")
@@ -462,6 +464,7 @@ class TelegramBotService:
             self._app.add_handler(CommandHandler("users", self._cmd_list_users))
             self._app.add_handler(CommandHandler("mode", self._cmd_access_mode))
             self._app.add_handler(CommandHandler(["alert", "livealert", "livealerts"], self._cmd_alert))
+            self._app.add_handler(CommandHandler(["streamurl", "streamurls"], self._cmd_streamurl))
 
             # Callback-Handler für 1-Klick Admin-Login-Freigabe
             self._app.add_handler(
@@ -577,6 +580,7 @@ class TelegramBotService:
             BotCommand("users", "👥 [Admin] Freigeschaltete Nutzer & offene Anfragen auflisten"),
             BotCommand("mode", "🔐 [Admin] Zugriffsmodus wechseln (whitelist oder public)"),
             BotCommand("alert", "🔔 [Admin] Live-Alert für Streamer in diesem Chat verwalten"),
+            BotCommand("streamurl", "📺 [Admin] Direkte FLV-/HLS-Stream-URLs für einen Streamer abrufen"),
         ]
         if config.miniapp_enabled:
             commands.append(BotCommand("app", "📱 Mini-App: Live-Matches & Einnahmen"))
@@ -4390,6 +4394,136 @@ class TelegramBotService:
             f"Live-Alert für {bf.handle(uname)} aktiviert."
             f"{warning}",
             parse_mode=ParseMode.HTML,
+        )
+
+    async def _cmd_streamurl(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if (
+            not update.effective_message
+            or not update.effective_chat
+            or not update.effective_user
+        ):
+            return
+        if not await self._authorize(update, require_permission=PERM_BOT_STREAMURL_VIEW):
+            return
+
+        args = context.args or []
+        if not args:
+            await update.effective_message.reply_text(
+                bf.eyebrow("📺 STREAM-URLS")
+                + "\n\nVerwendung: <code>/streamurl &lt;@username&gt;</code>\n"
+                + bf.footer(),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        username = args[0].strip().lstrip("@").lower()
+        if not username:
+            await update.effective_message.reply_text(
+                "Ungültiger Username. Beispiel: <code>/streamurl @supergirl0584</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        streamer = await asyncio.to_thread(get_streamer_by_id_or_username, username)
+        known_room_id = str((streamer or {}).get("room_id") or "").strip()
+        active_session = (
+            await asyncio.to_thread(get_active_stream_session, int(streamer["id"]))
+            if streamer
+            else None
+        )
+
+        res = await fetch_live_stream_urls(username, room_id=known_room_id)
+        flv_url = str(res.get("flv_url") or "").strip()
+        hls_url = str(res.get("hls_url") or "").strip()
+        resolved_room_id = str(res.get("room_id") or known_room_id or "").strip()
+        display_name = str(res.get("display_name") or (streamer or {}).get("display_name") or username)
+        title = str(res.get("title") or "").strip()
+
+        safe_user = quote(username, safe="")
+        public_base_url = config.resolve_public_base_url()
+        if public_base_url and resolved_room_id.isdigit():
+            join_url = f"{public_base_url}/go/live/{safe_user}?room_id={quote(resolved_room_id, safe='')}"
+        else:
+            join_url = f"https://www.tiktok.com/@{safe_user}/live"
+
+        if not flv_url and not hls_url:
+            err_hint = str(res.get("error") or "").strip()
+            msg_lines = [
+                bf.eyebrow("📺 STREAM-URLS"),
+                f"{bf.handle(username)} — aktuell sind keine FLV-/HLS-URLs verfügbar.",
+            ]
+            if err_hint:
+                msg_lines.append(f"<i>Grund: {html.escape(err_hint)}</i>")
+            msg_lines.append(f'<a href="{html.escape(join_url, quote=True)}">TikTok Live öffnen →</a>')
+            await update.effective_message.reply_text(
+                "\n".join(msg_lines),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]]
+                ),
+            )
+            return
+
+        cache_id = 0
+        if active_session and active_session.get("id"):
+            cache_id = int(active_session["id"])
+        elif resolved_room_id.isdigit():
+            cache_id = int(resolved_room_id)
+
+        if cache_id > 0:
+            try:
+                stream_meta = json.dumps(
+                    {
+                        "username": username,
+                        "display_name": display_name,
+                        "room_id": resolved_room_id,
+                        "flv_url": flv_url,
+                        "hls_url": hls_url,
+                    },
+                    ensure_ascii=False,
+                )
+                await get_bus().set_kv(
+                    f"{PREFIX_ALERT_STREAMS}{cache_id}",
+                    stream_meta,
+                    ttl=21600,
+                )
+            except Exception:
+                pass
+
+        lines = [
+            bf.eyebrow("📺 STREAM-URLS (ON-DEMAND)"),
+            f"{bf.LIVE} · {bf.handle(username)}",
+            f"<b>{html.escape(display_name)}</b>",
+        ]
+        if title:
+            lines.append(f"▪ {html.escape(title)}")
+        if hls_url:
+            lines.append(f"\n<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
+        if flv_url:
+            lines.append(f"\n<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
+        lines.append("\n<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+
+        rows: List[List[InlineKeyboardButton]] = [
+            [InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]
+        ]
+        stream_row: List[InlineKeyboardButton] = []
+        if flv_url:
+            stream_row.append(InlineKeyboardButton("📺 FLV (VLC)", url=flv_url))
+        if hls_url:
+            stream_row.append(InlineKeyboardButton("📡 HLS (M3U8)", url=hls_url))
+        if stream_row:
+            rows.append(stream_row)
+        if public_base_url and cache_id > 0:
+            token = sign_stream_token(cache_id)
+            m3u_url = f"{public_base_url}/go/stream/{cache_id}.m3u?token={token}"
+            rows.append([InlineKeyboardButton("🎬 VLC (.m3u)", url=m3u_url)])
+
+        await update.effective_message.reply_text(
+            "\n".join(lines),
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup(rows),
         )
 
     async def _cmd_access_mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

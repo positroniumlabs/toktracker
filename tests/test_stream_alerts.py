@@ -538,6 +538,61 @@ class TestLiveAlertStreamButtons(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://cdn.example.invalid/test.m3u8", resp_m3u.text)
         self.assertIn("https://cdn.example.invalid/test.flv", resp_m3u.text)
 
+    async def test_cmd_streamurl_on_demand(self):
+        from shared.config import config
+        from shared.permissions import PERM_BOT_STREAMURL_VIEW
+        from telegram_service import TelegramBotService
+
+        streamer = upsert_streamer("streamurl_cmd_user", display_name="Cmd Stream User")
+        session_id = start_stream_session(int(streamer["id"]), room_id="112233")
+
+        replies = []
+        message = SimpleNamespace(
+            reply_text=AsyncMock(side_effect=lambda txt, **kw: replies.append((txt, kw)))
+        )
+        update = SimpleNamespace(
+            effective_message=message,
+            effective_chat=SimpleNamespace(id=-1009000000401, title="Test Gruppe", type="group"),
+            effective_user=SimpleNamespace(id=777, username="admin"),
+        )
+        context = SimpleNamespace(args=["@streamurl_cmd_user"])
+
+        service = TelegramBotService()
+        service._authorize = AsyncMock(return_value={"permissions": {PERM_BOT_STREAMURL_VIEW}})
+
+        kv_store = {}
+
+        class FakeBus:
+            async def set_kv(self, key, value, ttl=None):
+                kv_store[key] = value
+
+        mock_res = {
+            "ok": True,
+            "username": "streamurl_cmd_user",
+            "display_name": "Cmd Stream User",
+            "room_id": "112233",
+            "title": "On-Demand Test",
+            "flv_url": "https://cdn.example.invalid/ondemand.flv",
+            "hls_url": "https://cdn.example.invalid/ondemand.m3u8",
+        }
+        with (
+            patch("telegram_service.fetch_live_stream_urls", AsyncMock(return_value=mock_res)),
+            patch("telegram_service.get_bus", return_value=FakeBus()),
+            patch.object(config, "resolve_public_base_url", return_value="https://tracker.example.invalid/track"),
+        ):
+            await service._cmd_streamurl(update, context)
+
+        service._authorize.assert_awaited_once()
+        self.assertEqual(len(replies), 1)
+        text, kw = replies[0]
+        self.assertIn("https://cdn.example.invalid/ondemand.m3u8", text)
+        self.assertIn("https://cdn.example.invalid/ondemand.flv", text)
+        rows = kw["reply_markup"].inline_keyboard
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[1][0].url, "https://cdn.example.invalid/ondemand.flv")
+        self.assertEqual(rows[1][1].url, "https://cdn.example.invalid/ondemand.m3u8")
+        self.assertIn(f"/go/stream/{session_id}.m3u", rows[2][0].url)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,6 +94,8 @@ PERM_BOT_SETTINGS_MANAGE = "bot.settings.manage"
 PERM_BOT_ADMIN_LOGIN = "bot.admin.login"
 # Ressourcenintensives Bild-Rendering: absichtlich nur in der Admin-Rolle.
 PERM_BOT_COLLAGE_RENDER = "bot.collage.render"
+# On-Demand Abfrage der Live-Stream-URLs (FLV/HLS/.m3u) für VLC/Mediaplayer.
+PERM_BOT_STREAMURL_VIEW = "bot.streamurl.view"
 
 # Persönliche Rechte-Overrides
 PERMISSION_EFFECT_GRANT = "grant"
@@ -128,6 +130,7 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     PERM_BOT_SETTINGS_MANAGE,
     PERM_BOT_ADMIN_LOGIN,
     PERM_BOT_COLLAGE_RENDER,
+    PERM_BOT_STREAMURL_VIEW,
 })
 
 ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
@@ -183,6 +186,7 @@ PERMISSION_LABELS: Dict[str, str] = {
     PERM_BOT_SETTINGS_MANAGE: "Bot: Zugriffsmodus umschalten",
     PERM_BOT_ADMIN_LOGIN: "Bot: Web-Admin-Login freigeben",
     PERM_BOT_COLLAGE_RENDER: "Bot: Bilderkollagen rendern (ressourcenintensiv)",
+    PERM_BOT_STREAMURL_VIEW: "Bot: Live-Stream-URLs (FLV/HLS) abfragen",
 }
 
 # ---------------------------------------------------------------------------
@@ -215,6 +219,7 @@ BOT_COMMAND_PERMISSIONS: Dict[str, Optional[str]] = {
     "track": PERM_BOT_STREAMERS_MANAGE,
     "stop": PERM_BOT_STREAMERS_MANAGE,
     "alert": PERM_BOT_STREAMERS_MANAGE,
+    "streamurl": PERM_BOT_STREAMURL_VIEW,
     "allow": PERM_BOT_USERS_MANAGE,
     "revoke": PERM_BOT_USERS_MANAGE,
     "users": PERM_BOT_USERS_MANAGE,
@@ -278,6 +283,8 @@ BOT_COMMAND_ALIASES: Dict[str, str] = {
     "alert": "alert",
     "livealert": "alert",
     "livealerts": "alert",
+    "streamurl": "streamurl",
+    "streamurls": "streamurl",
     "allow": "allow",
     "revoke": "revoke",
     "users": "users",
@@ -296,6 +303,7 @@ BOT_COMMAND_LABELS: Dict[str, str] = {
     "collage": "/collage, /kollage",
     "report": "/report",
     "streamer": "/streamer, /stats",
+    "streamurl": "/streamurl, /streamurls",
     "radar": "/radar",
     "whales": "/whales, /alerts",
     "donor": "/donor, /spender",
