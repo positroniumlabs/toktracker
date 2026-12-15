@@ -462,6 +462,13 @@ class AppConfig:
             parsed = urlparse(webapp)
             if parsed.scheme and parsed.netloc:
                 prefix = (self.app_base_path or "").strip()
+                if not prefix and parsed.path:
+                    path_clean = parsed.path.rstrip("/")
+                    for suffix in ("/public", "/panel", "/miniapp", "/app", "/webapp"):
+                        if path_clean.endswith(suffix):
+                            path_clean = path_clean[: -len(suffix)]
+                            break
+                    prefix = path_clean
                 if prefix and not prefix.startswith("/"):
                     prefix = "/" + prefix
                 prefix = prefix.rstrip("/")
