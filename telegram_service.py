@@ -4439,6 +4439,24 @@ class TelegramBotService:
         display_name = str(res.get("display_name") or (streamer or {}).get("display_name") or username)
         title = str(res.get("title") or "").strip()
 
+        cache_id = 0
+        if active_session and active_session.get("id"):
+            cache_id = int(active_session["id"])
+        elif resolved_room_id.isdigit():
+            cache_id = int(resolved_room_id)
+
+        if not flv_url and not hls_url and cache_id > 0:
+            try:
+                cached_raw = await get_bus().get_kv(f"{PREFIX_ALERT_STREAMS}{cache_id}")
+                if cached_raw:
+                    cached_meta = json.loads(cached_raw)
+                    flv_url = str(cached_meta.get("flv_url") or "").strip()
+                    hls_url = str(cached_meta.get("hls_url") or "").strip()
+                    if not display_name or display_name == username:
+                        display_name = str(cached_meta.get("display_name") or display_name)
+            except Exception:
+                pass
+
         safe_user = quote(username, safe="")
         public_base_url = config.resolve_public_base_url()
         if public_base_url and resolved_room_id.isdigit():
@@ -4464,12 +4482,6 @@ class TelegramBotService:
                 ),
             )
             return
-
-        cache_id = 0
-        if active_session and active_session.get("id"):
-            cache_id = int(active_session["id"])
-        elif resolved_room_id.isdigit():
-            cache_id = int(resolved_room_id)
 
         if cache_id > 0:
             try:
