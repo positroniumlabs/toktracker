@@ -1635,26 +1635,38 @@ class StreamerWorker:
             if is_new_session:
                 stream_urls = _extract_stream_urls(room_info)
                 if not stream_urls and room_id:
+                    fetched_info: Any = None
                     fetch_fn = getattr(getattr(client, "web", None), "fetch_room_info", None)
                     if callable(fetch_fn):
                         try:
                             fetched_info = await fetch_fn(room_id=int(room_id))
-                            if isinstance(fetched_info, dict) and fetched_info:
-                                stream_urls = _extract_stream_urls(fetched_info)
-                                if not title:
-                                    title = str(fetched_info.get("title") or "")
-                                owner = fetched_info.get("owner") or {}
-                                if isinstance(owner, dict):
-                                    if not display_name:
-                                        display_name = owner.get("nickname")
-                                    if not avatar_url:
-                                        avatar_thumb = owner.get("avatar_thumb") or {}
-                                        if isinstance(avatar_thumb, dict):
-                                            urls = avatar_thumb.get("url_list") or []
-                                            if urls:
-                                                avatar_url = urls[0]
                         except Exception:
-                            pass
+                            fetched_info = None
+                    if not _extract_stream_urls(fetched_info) and TIKTOKLIVE_AVAILABLE and TikTokLiveClient is not None:
+                        web_cookies = getattr(getattr(client, "web", None), "cookies", None)
+                        if web_cookies and web_cookies.get("sessionid"):
+                            try:
+                                anon_kwargs: Dict[str, Any] = {}
+                                if config.tiktok_web_proxy:
+                                    anon_kwargs["web_proxy"] = httpx.Proxy(config.tiktok_web_proxy)
+                                anon_client = TikTokLiveClient(unique_id=self.username, **anon_kwargs)
+                                fetched_info = await anon_client.web.fetch_room_info(room_id=int(room_id))
+                            except Exception:
+                                pass
+                    if isinstance(fetched_info, dict) and fetched_info:
+                        stream_urls = _extract_stream_urls(fetched_info)
+                        if not title:
+                            title = str(fetched_info.get("title") or "")
+                        owner = fetched_info.get("owner") or {}
+                        if isinstance(owner, dict):
+                            if not display_name:
+                                display_name = owner.get("nickname")
+                            if not avatar_url:
+                                avatar_thumb = owner.get("avatar_thumb") or {}
+                                if isinstance(avatar_thumb, dict):
+                                    urls = avatar_thumb.get("url_list") or []
+                                    if urls:
+                                        avatar_url = urls[0]
 
                 await self._publish_live_status_event(
                     session_id=session_id,
