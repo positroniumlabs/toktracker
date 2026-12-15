@@ -32,6 +32,9 @@ LOCK_SCHEDULER = "tt:lock:scheduler:leader"
 PREFIX_AUTH_CHALLENGE = "tt:auth:challenge:"   # tt:auth:challenge:<cid> -> JSON
 KEY_AUTH_RECENT_LIST = "tt:auth:recent"        # Redis List von challenge_ids
 
+# Live-Alert Stream-URLs (kurzlebiger Cache pro Session für VLC/.m3u & Kopier-Button)
+PREFIX_ALERT_STREAMS = "tt:alert:streams:"     # tt:alert:streams:<session_id> -> JSON
+
 # Event Typen
 EVENT_GIFT = "gift"
 EVENT_LIVE_STATUS = "live_status"

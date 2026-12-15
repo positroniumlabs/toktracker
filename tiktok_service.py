@@ -261,6 +261,7 @@ from shared.contracts import (  # noqa: E402
     EVENT_LIVE_STATUS,
     KEY_EULER_FALLBACK_UNTIL,
     KEY_SIGN_RATE_LIMIT,
+    PREFIX_ALERT_STREAMS,
 )
 
 logger = logging.getLogger("tiktok_service")
@@ -271,6 +272,91 @@ if not logger.handlers:
     )
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+
+
+def _valid_stream_http_url(val: Any) -> str:
+    """Prüft, ob eine Stream-URL ein gültiger HTTP(S)-Link für Telegram/Mediaplayer ist."""
+    url = str(val or "").strip()
+    if not url.startswith(("http://", "https://")) or len(url) > 2048:
+        return ""
+    return url
+
+
+def _extract_stream_urls(room_info: Any) -> Dict[str, str]:
+    """Extrahiert direkte FLV- und HLS-Pull-URLs aus TikToks `room_info`."""
+    if not isinstance(room_info, dict):
+        return {}
+    stream_url = room_info.get("stream_url")
+    if not isinstance(stream_url, dict):
+        return {}
+
+    flv_url = ""
+    hls_url = ""
+
+    # 1. Primärquelle: live_core_sdk_data.pull_data.stream_data (wie in TikTokLive FetchVideoDataRoute)
+    sdk_data = stream_url.get("live_core_sdk_data")
+    if isinstance(sdk_data, dict):
+        pull_data = sdk_data.get("pull_data")
+        if isinstance(pull_data, dict):
+            raw_stream_data = pull_data.get("stream_data")
+            parsed_data: Any = None
+            if isinstance(raw_stream_data, str) and raw_stream_data.strip():
+                try:
+                    parsed_data = json.loads(raw_stream_data)
+                except (TypeError, ValueError):
+                    parsed_data = None
+            elif isinstance(raw_stream_data, dict):
+                parsed_data = raw_stream_data
+
+            if isinstance(parsed_data, dict):
+                qualities = parsed_data.get("data")
+                if isinstance(qualities, dict):
+                    ordered_keys = ["origin", "uhd", "hd", "sd", "ld"]
+                    for key in qualities:
+                        if key not in ordered_keys:
+                            ordered_keys.append(key)
+                    for q_key in ordered_keys:
+                        q_entry = qualities.get(q_key)
+                        if not isinstance(q_entry, dict):
+                            continue
+                        main_entry = q_entry.get("main")
+                        if not isinstance(main_entry, dict):
+                            continue
+                        if not flv_url:
+                            flv_url = _valid_stream_http_url(main_entry.get("flv"))
+                        if not hls_url:
+                            hls_url = _valid_stream_http_url(main_entry.get("hls"))
+                        if flv_url and hls_url:
+                            break
+
+    # 2. Fallback: flv_pull_url / rtmp_pull_url
+    if not flv_url:
+        flv_map = stream_url.get("flv_pull_url")
+        if isinstance(flv_map, dict):
+            for q_key in ("FULL_HD1", "HD1", "SD1", "SD2", *flv_map.keys()):
+                flv_url = _valid_stream_http_url(flv_map.get(q_key))
+                if flv_url:
+                    break
+    if not flv_url:
+        flv_url = _valid_stream_http_url(stream_url.get("rtmp_pull_url"))
+
+    # 3. Fallback: hls_pull_url / hls_pull_url_map
+    if not hls_url:
+        hls_url = _valid_stream_http_url(stream_url.get("hls_pull_url"))
+    if not hls_url:
+        hls_map = stream_url.get("hls_pull_url_map")
+        if isinstance(hls_map, dict):
+            for q_key in ("FULL_HD1", "HD1", "SD1", "SD2", *hls_map.keys()):
+                hls_url = _valid_stream_http_url(hls_map.get(q_key))
+                if hls_url:
+                    break
+
+    result: Dict[str, str] = {}
+    if flv_url:
+        result["flv_url"] = flv_url
+    if hls_url:
+        result["hls_url"] = hls_url
+    return result
 
 
 def _prewarm_tiktok_proto_schemas() -> None:
@@ -1421,6 +1507,8 @@ class StreamerWorker:
         display_name: Optional[str],
         avatar_url: Optional[str],
         timestamp: str,
+        flv_url: str = "",
+        hls_url: str = "",
     ) -> None:
         """Meldet einen neuen Live-Stream an den Bot (Redis PubSub)."""
         payload = {
@@ -1433,9 +1521,28 @@ class StreamerWorker:
             "session_id": int(session_id),
             "title": title or "",
             "timestamp": timestamp,
+            "flv_url": flv_url or "",
+            "hls_url": hls_url or "",
         }
         try:
             bus = get_bus()
+            if flv_url or hls_url:
+                stream_meta = json.dumps(
+                    {
+                        "username": self.username,
+                        "display_name": display_name or self.username,
+                        "room_id": room_id or "",
+                        "flv_url": flv_url or "",
+                        "hls_url": hls_url or "",
+                    },
+                    ensure_ascii=False,
+                )
+                await asyncio.to_thread(
+                    bus.set_kv_sync,
+                    f"{PREFIX_ALERT_STREAMS}{int(session_id)}",
+                    stream_meta,
+                    21600,
+                )
             # Sync-Client ist thread-/loop-sicher und blockiert den Ingest-Loop nicht.
             await asyncio.to_thread(bus.publish_sync, CHANNEL_LIVE_STATUS, payload)
             self._log("INFO", f"Live-Status-Event für Session #{session_id} veröffentlicht.")
@@ -1526,6 +1633,29 @@ class StreamerWorker:
             self._log("INFO", f"Verbunden mit Live-Stream (Room {room_id}, Session #{session_id}).")
 
             if is_new_session:
+                stream_urls = _extract_stream_urls(room_info)
+                if not stream_urls and room_id:
+                    fetch_fn = getattr(getattr(client, "web", None), "fetch_room_info", None)
+                    if callable(fetch_fn):
+                        try:
+                            fetched_info = await fetch_fn(room_id=int(room_id))
+                            if isinstance(fetched_info, dict) and fetched_info:
+                                stream_urls = _extract_stream_urls(fetched_info)
+                                if not title:
+                                    title = str(fetched_info.get("title") or "")
+                                owner = fetched_info.get("owner") or {}
+                                if isinstance(owner, dict):
+                                    if not display_name:
+                                        display_name = owner.get("nickname")
+                                    if not avatar_url:
+                                        avatar_thumb = owner.get("avatar_thumb") or {}
+                                        if isinstance(avatar_thumb, dict):
+                                            urls = avatar_thumb.get("url_list") or []
+                                            if urls:
+                                                avatar_url = urls[0]
+                        except Exception:
+                            pass
+
                 await self._publish_live_status_event(
                     session_id=session_id,
                     room_id=room_id,
@@ -1533,6 +1663,8 @@ class StreamerWorker:
                     display_name=display_name,
                     avatar_url=avatar_url,
                     timestamp=now_iso,
+                    flv_url=stream_urls.get("flv_url", ""),
+                    hls_url=stream_urls.get("hls_url", ""),
                 )
 
         @client.on(RoomUserSeqEvent)

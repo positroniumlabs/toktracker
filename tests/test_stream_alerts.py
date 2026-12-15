@@ -345,6 +345,198 @@ class TestLiveStatusEvent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["session_id"], 777)
         self.assertEqual(payload["room_id"], "room-42")
         self.assertEqual(payload["title"], "Teststream")
+        self.assertEqual(payload["flv_url"], "")
+        self.assertEqual(payload["hls_url"], "")
+
+    async def test_extract_stream_urls_and_publish_with_streams(self):
+        import json as _json
+
+        from tiktok_service import StreamerWorker, _extract_stream_urls
+
+        room_info_sdk = {
+            "stream_url": {
+                "live_core_sdk_data": {
+                    "pull_data": {
+                        "stream_data": _json.dumps({
+                            "data": {
+                                "hd": {
+                                    "main": {
+                                        "flv": "https://cdn.example.invalid/hd.flv",
+                                        "hls": "https://cdn.example.invalid/hd.m3u8",
+                                    }
+                                },
+                                "origin": {
+                                    "main": {
+                                        "flv": "https://cdn.example.invalid/origin.flv",
+                                        "hls": "https://cdn.example.invalid/origin.m3u8",
+                                    }
+                                },
+                            }
+                        })
+                    }
+                }
+            }
+        }
+        extracted = _extract_stream_urls(room_info_sdk)
+        self.assertEqual(extracted["flv_url"], "https://cdn.example.invalid/origin.flv")
+        self.assertEqual(extracted["hls_url"], "https://cdn.example.invalid/origin.m3u8")
+
+        room_info_fallback = {
+            "stream_url": {
+                "flv_pull_url": {"HD1": "https://cdn.example.invalid/fallback.flv"},
+                "hls_pull_url": "https://cdn.example.invalid/fallback.m3u8",
+            }
+        }
+        extracted_fb = _extract_stream_urls(room_info_fallback)
+        self.assertEqual(extracted_fb["flv_url"], "https://cdn.example.invalid/fallback.flv")
+        self.assertEqual(extracted_fb["hls_url"], "https://cdn.example.invalid/fallback.m3u8")
+        self.assertEqual(_extract_stream_urls({}), {})
+
+        captured = {"kv": {}}
+
+        class FakeBus:
+            def set_kv_sync(self, key, value, ttl=None):
+                captured["kv"][key] = (value, ttl)
+
+            def publish_sync(self, channel, message):
+                captured["message"] = message
+
+        worker = StreamerWorker(streamer_id=43, username="@StreamUrlUser")
+        with patch("tiktok_service.get_bus", return_value=FakeBus()):
+            await worker._publish_live_status_event(
+                session_id=888,
+                room_id="123456",
+                title="Stream mit URLs",
+                display_name="Stream User",
+                avatar_url="",
+                timestamp="2026-11-08T15:00:00",
+                flv_url=extracted["flv_url"],
+                hls_url=extracted["hls_url"],
+            )
+
+        self.assertEqual(captured["message"]["flv_url"], "https://cdn.example.invalid/origin.flv")
+        self.assertEqual(captured["message"]["hls_url"], "https://cdn.example.invalid/origin.m3u8")
+        self.assertIn("tt:alert:streams:888", captured["kv"])
+
+
+class TestLiveAlertStreamButtons(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatch_includes_flv_hls_m3u_and_copy_buttons(self):
+        from shared.config import config
+        from telegram_service import TelegramBotService
+
+        streamer = upsert_streamer("alert_stream_buttons_user", display_name="Stream Buttons")
+        streamer_id = int(streamer["id"])
+        chat_id = -1009000000301
+        remove_streamer_alert(streamer_id, chat_id)
+        add_streamer_alert(streamer_id, chat_id, chat_title="Buttons Gruppe")
+        session_id = start_stream_session(streamer_id, room_id="998877")
+
+        kv_store = {}
+
+        class FakeBus:
+            async def set_kv(self, key, value, ttl=None):
+                kv_store[key] = value
+
+            async def get_kv(self, key):
+                return kv_store.get(key)
+
+        service = TelegramBotService()
+        service._state = "running"
+        service._app = FakeApp()
+
+        payload = {
+            "type": EVENT_LIVE_STATUS,
+            "streamer_id": streamer_id,
+            "username": "alert_stream_buttons_user",
+            "display_name": "Stream Buttons",
+            "avatar_url": "",
+            "room_id": "998877",
+            "session_id": session_id,
+            "title": "Stream mit VLC",
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "flv_url": "https://cdn.example.invalid/live.flv",
+            "hls_url": "https://cdn.example.invalid/live.m3u8",
+        }
+
+        with (
+            patch("telegram_service.get_bus", return_value=FakeBus()),
+            patch.object(config, "resolve_public_base_url", return_value="https://tracker.example.invalid/track"),
+        ):
+            await service._send_live_status_alert(payload)
+
+        self.assertEqual(len(service._app.bot.messages), 1)
+        sent = service._app.bot.messages[0]
+        rows = sent["reply_markup"].inline_keyboard
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0][0].url, "https://tracker.example.invalid/track/go/live/alert_stream_buttons_user?room_id=998877")
+        self.assertEqual(rows[1][0].url, "https://cdn.example.invalid/live.flv")
+        self.assertEqual(rows[1][1].url, "https://cdn.example.invalid/live.m3u8")
+        self.assertIn("/go/stream/", rows[2][0].url)
+        self.assertEqual(rows[2][1].callback_data, f"alert_urls:{session_id}")
+
+        # Callback-Test: kopierbare Code-Blöcke
+        replies = []
+        answered = []
+        query = SimpleNamespace(
+            data=f"alert_urls:{session_id}",
+            message=SimpleNamespace(reply_text=AsyncMock(side_effect=lambda txt, **kw: replies.append(txt))),
+            answer=AsyncMock(side_effect=lambda txt="", **kw: answered.append(txt)),
+        )
+        update = SimpleNamespace(callback_query=query)
+        with patch("telegram_service.get_bus", return_value=FakeBus()):
+            await service._on_alert_urls_callback(update, SimpleNamespace())
+
+        self.assertEqual(len(replies), 1)
+        self.assertIn("https://cdn.example.invalid/live.m3u8", replies[0])
+        self.assertIn("https://cdn.example.invalid/live.flv", replies[0])
+        self.assertEqual(answered[-1], "Stream-URLs gesendet.")
+
+        remove_streamer_alert(streamer_id, chat_id)
+
+    async def test_public_go_endpoints_and_access_gate(self):
+        import json as _json
+
+        from fastapi.testclient import TestClient
+
+        from app import app
+        from shared.access_gate import is_exempt_path
+        from shared.stream_links import sign_stream_token
+
+        self.assertTrue(is_exempt_path("/go/live/testuser"))
+        self.assertTrue(is_exempt_path("/go/stream/123.m3u"))
+
+        kv_store = {
+            "tt:alert:streams:555": _json.dumps({
+                "username": "testuser",
+                "display_name": "Test User",
+                "flv_url": "https://cdn.example.invalid/test.flv",
+                "hls_url": "https://cdn.example.invalid/test.m3u8",
+            })
+        }
+
+        class FakeBus:
+            async def get_kv(self, key):
+                return kv_store.get(key)
+
+        client = TestClient(app)
+        resp_live = client.get("/go/live/testuser?room_id=123456", follow_redirects=False)
+        self.assertEqual(resp_live.status_code, 200)
+        self.assertIn("tiktok://live?room_id=123456", resp_live.text)
+
+        resp_redirect = client.get("/go/live/testuser", follow_redirects=False)
+        self.assertEqual(resp_redirect.status_code, 302)
+        self.assertEqual(resp_redirect.headers["location"], "https://www.tiktok.com/@testuser/live")
+
+        resp_forbidden = client.get("/go/stream/555.m3u?token=wrong")
+        self.assertEqual(resp_forbidden.status_code, 403)
+
+        token = sign_stream_token(555)
+        with patch("routers.alerts.get_bus", return_value=FakeBus()):
+            resp_m3u = client.get(f"/go/stream/555.m3u?token={token}")
+        self.assertEqual(resp_m3u.status_code, 200)
+        self.assertIn("#EXTM3U", resp_m3u.text)
+        self.assertIn("https://cdn.example.invalid/test.m3u8", resp_m3u.text)
+        self.assertIn("https://cdn.example.invalid/test.flv", resp_m3u.text)
 
 
 if __name__ == "__main__":

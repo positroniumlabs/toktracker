@@ -52,7 +52,7 @@ EXEMPT_PATHS = frozenset({
     "/api/miniapp/auth/logout",
 })
 
-EXEMPT_PREFIXES = ("/static/", "/pictures/")
+EXEMPT_PREFIXES = ("/static/", "/pictures/", "/go/")
 
 
 def is_exempt_path(path: str) -> bool:

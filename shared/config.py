@@ -207,6 +207,8 @@ class AppConfig:
     telegram_allowed_users_raw: str = os.getenv("TELEGRAM_ALLOWED_USERS", "").strip()
     # Optionale externe WebApp / Mini-App URL für Telegram
     telegram_webapp_url: str = os.getenv("TELEGRAM_WEBAPP_URL", os.getenv("WEBAPP_URL", "")).strip()
+    # Optionale öffentliche Basis-URL (inkl. ggf. APP_BASE_PATH) für externe Links (z.B. .m3u / Live-Redirect)
+    app_public_url: str = os.getenv("APP_PUBLIC_URL", os.getenv("PUBLIC_BASE_URL", "")).strip()
     # HTML-Widget-Charts (Bot API 10.4). In Produktion funktionieren Widgets
     # ausschliesslich im Privatchat mit dem Bot; Gruppen/Inline/Forwards sind
     # noch Testserver-only. Der Bot faellt sonst automatisch auf Text zurueck.
@@ -446,6 +448,25 @@ class AppConfig:
             "telegram_webapp_url": self.telegram_webapp_url,
             "miniapp_enabled": self.miniapp_enabled,
         }
+
+    def resolve_public_base_url(self) -> str:
+        """Ermittelt die öffentliche Basis-URL (inkl. APP_BASE_PATH), falls konfiguriert."""
+        from urllib.parse import urlparse
+
+        explicit = (self.app_public_url or "").strip().rstrip("/")
+        if explicit.startswith(("http://", "https://")):
+            return explicit
+
+        webapp = (self.telegram_webapp_url or "").strip()
+        if webapp.startswith(("http://", "https://")):
+            parsed = urlparse(webapp)
+            if parsed.scheme and parsed.netloc:
+                prefix = (self.app_base_path or "").strip()
+                if prefix and not prefix.startswith("/"):
+                    prefix = "/" + prefix
+                prefix = prefix.rstrip("/")
+                return f"{parsed.scheme}://{parsed.netloc}{prefix}"
+        return ""
 
 
 config = AppConfig()
