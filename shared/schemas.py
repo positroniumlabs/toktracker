@@ -219,3 +219,21 @@ class DonorCRMUpdateRequest(BaseModel):
     tags: Optional[List[str]] = Field(None, description="Liste von Tags / Labels")
     notes: Optional[str] = Field(None, description="Interne Admin-Notizen zum Spender")
 
+
+class CollageRenderRequest(BaseModel):
+    mode: str = Field("charts", description="Modus: charts, cards oder sql")
+    scope_type: str = Field("all", description="Scope-Typ: all, streamer oder group")
+    streamer_id: Optional[int] = Field(None, description="Optionale Streamer-ID")
+    group_id: Optional[int] = Field(None, description="Optionale Gruppen-ID")
+    period: str = Field("24h", description="Zeitraum: today, 24h, 7d, 30d, all")
+    metric: str = Field("eur", description="Metrik: eur oder coins")
+    views: List[str] = Field(
+        default_factory=lambda: ["timeline", "streamers", "timeofday", "gifts"],
+        description="Ausgewählte Chart-Ansichten",
+    )
+    layout: Optional[str] = Field(None, description="Optionales Raster wie 2x2 oder 3x2")
+    title: str = Field("", max_length=80, description="Optionaler Titel")
+    sql: str = Field("", max_length=800, description="SQL-DSL-Query für mode=sql")
+    force_refresh: bool = Field(False, description="Cache umgehen")
+
+

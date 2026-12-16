@@ -82,6 +82,12 @@ function switchTab(tabId) {
         setTimeout(() => {
             fetchSystemHealth();
         }, 50);
+    } else if (tabId === "tab-collages") {
+        if (!cachedGroups.length) {
+            loadStreamerGroups().then(() => populateCollageScopeSelect());
+        } else {
+            populateCollageScopeSelect();
+        }
     }
 }
 
@@ -159,6 +165,7 @@ async function loadOverview() {
         populateSimulatorSelect(cachedStreamers);
         populateAnalyticsStreamerSelect(cachedStreamers);
         populateBattleStreamerSelect(cachedStreamers);
+        populateCollageScopeSelect();
         if (!groupsLoadedOnce) {
             groupsLoadedOnce = true;
             loadStreamerGroups();
@@ -897,6 +904,7 @@ async function loadStreamerGroups() {
         cachedGroups = data.groups || [];
         renderGroupTable();
         populateAnalyticsStreamerSelect(cachedStreamers);
+        populateCollageScopeSelect();
         const badge = document.getElementById("badgeGroups");
         if (badge) badge.textContent = fmtNum(cachedGroups.length);
     } catch (e) {
@@ -3361,6 +3369,8 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     });
 
+    initCollageStudio();
+
     loadOverview();
     let overviewTimer = null;
     function scheduleNextOverview() {
@@ -3896,4 +3906,160 @@ function renderSystemHealth(health) {
             `).join("");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// COLLAGEN-STUDIO
+// ---------------------------------------------------------------------------
+function populateCollageScopeSelect() {
+    const sel = document.getElementById("collageScopeSelect");
+    if (!sel) return;
+    const prev = sel.value || "all";
+    const groupOpts = cachedGroups.length
+        ? `<optgroup label="Gruppen">` + cachedGroups.map((g) => (
+            `<option value="group:${g.id}">👥 ${escapeHtml(g.name)} (${fmtNum(g.member_count || 0)})</option>`
+        )).join("") + `</optgroup>`
+        : "";
+    const streamerOpts = cachedStreamers.length
+        ? `<optgroup label="Streamer">` + cachedStreamers.map((s) => (
+            `<option value="streamer:${s.id}">${s.is_live ? "🟢 " : ""}@${escapeHtml(s.username)}</option>`
+        )).join("") + `</optgroup>`
+        : "";
+    sel.innerHTML = `<option value="all">Alle Streamer</option>${groupOpts}${streamerOpts}`;
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+        sel.value = prev;
+    }
+}
+
+function syncCollageModeUi() {
+    const mode = document.getElementById("collageModeSelect")?.value || "charts";
+    const scopeField = document.getElementById("collageScopeField");
+    const periodField = document.getElementById("collagePeriodField");
+    const metricField = document.getElementById("collageMetricField");
+    const layoutField = document.getElementById("collageLayoutField");
+    const viewsRow = document.getElementById("collageViewsRow");
+    const sqlWrap = document.getElementById("collageSqlWrap");
+
+    const isCharts = mode === "charts";
+    const isSql = mode === "sql";
+    if (scopeField) scopeField.classList.toggle("is-hidden", !isCharts);
+    if (layoutField) layoutField.classList.toggle("is-hidden", !isCharts);
+    if (viewsRow) viewsRow.classList.toggle("is-hidden", !isCharts);
+    if (periodField) periodField.classList.toggle("is-hidden", isSql);
+    if (metricField) metricField.classList.toggle("is-hidden", isSql);
+    if (sqlWrap) sqlWrap.classList.toggle("is-hidden", !isSql);
+}
+
+async function renderWebCollage(forceRefresh = false) {
+    const statusEl = document.getElementById("collageStatusText");
+    const previewWrap = document.getElementById("collagePreviewWrap");
+    const previewImg = document.getElementById("collagePreviewImg");
+    const previewMeta = document.getElementById("collagePreviewMeta");
+    const dlBtn = document.getElementById("btnCollageDownload");
+    const renderBtn = document.getElementById("btnCollageRender");
+
+    const mode = document.getElementById("collageModeSelect")?.value || "charts";
+    const scopeVal = document.getElementById("collageScopeSelect")?.value || "all";
+    const period = document.getElementById("collagePeriodSelect")?.value || "24h";
+    const metric = document.getElementById("collageMetricSelect")?.value || "eur";
+    const layout = document.getElementById("collageLayoutSelect")?.value || "auto";
+    const title = document.getElementById("collageTitleInput")?.value || "";
+    const sql = document.getElementById("collageSqlInput")?.value || "";
+    const views = Array.from(
+        document.querySelectorAll('input[name="collageView"]:checked')
+    ).map((el) => el.value);
+
+    let scopeType = "all";
+    let streamerId = null;
+    let groupId = null;
+    if (scopeVal.startsWith("group:")) {
+        scopeType = "group";
+        groupId = Number(scopeVal.slice(6)) || null;
+    } else if (scopeVal.startsWith("streamer:")) {
+        scopeType = "streamer";
+        streamerId = Number(scopeVal.slice(9)) || null;
+    }
+
+    if (statusEl) statusEl.textContent = "Rendere Kollage…";
+    if (renderBtn) renderBtn.disabled = true;
+
+    try {
+        const res = await fetch("api/collages/render", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                mode,
+                scope_type: scopeType,
+                streamer_id: streamerId,
+                group_id: groupId,
+                period,
+                metric,
+                views,
+                layout,
+                title,
+                sql,
+                force_refresh: forceRefresh,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            throw new Error(data.detail || `Fehler (${res.status})`);
+        }
+        const dataUrl = `data:image/png;base64,${data.image_base64}`;
+        if (previewImg) previewImg.src = dataUrl;
+        if (dlBtn) {
+            dlBtn.href = dataUrl;
+            dlBtn.download = `tt-intelligence-${mode}-${period}.png`;
+            dlBtn.classList.remove("is-hidden");
+        }
+        if (previewMeta) {
+            const gridInfo = data.cols && data.rows ? `${data.cols}×${data.rows} · ` : "";
+            previewMeta.textContent = `${gridInfo}${data.tile_count || 0} Elemente · ${data.width}×${data.height} px`;
+        }
+        if (previewWrap) previewWrap.classList.remove("is-hidden");
+        if (statusEl) statusEl.textContent = "Fertig.";
+    } catch (err) {
+        if (statusEl) statusEl.textContent = `Fehler: ${err.message || err}`;
+    } finally {
+        if (renderBtn) renderBtn.disabled = false;
+    }
+}
+
+function initCollageStudio() {
+    const modeSel = document.getElementById("collageModeSelect");
+    if (!modeSel) return;
+    modeSel.addEventListener("change", syncCollageModeUi);
+    syncCollageModeUi();
+
+    document.getElementById("btnCollageRender")?.addEventListener("click", () => renderWebCollage(false));
+    document.getElementById("btnCollageRefresh")?.addEventListener("click", () => renderWebCollage(true));
+
+    document.getElementById("btnCollagePreset2x2")?.addEventListener("click", () => {
+        modeSel.value = "charts";
+        syncCollageModeUi();
+        const defaults = new Set(["timeline", "streamers", "timeofday", "gifts"]);
+        document.querySelectorAll('input[name="collageView"]').forEach((el) => {
+            el.checked = defaults.has(el.value);
+        });
+        const layoutSel = document.getElementById("collageLayoutSelect");
+        if (layoutSel) layoutSel.value = "2x2";
+        renderWebCollage(false);
+    });
+
+    document.getElementById("btnCollagePreset6")?.addEventListener("click", () => {
+        modeSel.value = "charts";
+        syncCollageModeUi();
+        document.querySelectorAll('input[name="collageView"]').forEach((el) => {
+            el.checked = true;
+        });
+        const layoutSel = document.getElementById("collageLayoutSelect");
+        if (layoutSel) layoutSel.value = "3x2";
+        renderWebCollage(false);
+    });
+
+    document.getElementById("btnCollagePresetCards")?.addEventListener("click", () => {
+        modeSel.value = "cards";
+        syncCollageModeUi();
+        renderWebCollage(false);
+    });
 }

@@ -35,6 +35,9 @@
             <button type="button" class="tab-btn" data-tab="tab-analytics" id="tabBtnAnalytics">
                 Graphen &amp; Analytics <span class="tab-badge" id="badgeAnalytics">Live</span>
             </button>
+            <button type="button" class="tab-btn" data-tab="tab-collages" id="tabBtnCollages">
+                Collagen-Studio <span class="tab-badge" id="badgeCollages">PNG</span>
+            </button>
             <button type="button" class="tab-btn" data-tab="tab-battles" id="tabBtnBattles">
                 TikTok Battles &amp; Duelle <span class="tab-badge" id="badgeBattles">0</span>
             </button>
@@ -1264,6 +1267,100 @@
             </div>
         </div>
     </section>
+
+    <!-- ===============================================================
+         TAB: COLLAGEN-STUDIO
+         =============================================================== -->
+    <section class="tab-panel" id="tab-collages">
+        <div class="panel">
+            <div class="panel-header">
+                <div>
+                    <h2>Collagen-Studio</h2>
+                    <div class="section-hint">Erstelle PNG-Bilderkollagen, Streamer-Grids oder SQL-Kollagen direkt im Admin-Panel und lade sie herunter.</div>
+                </div>
+                <div class="inline-form">
+                    <button type="button" class="btn btn-sm" id="btnCollagePreset2x2">📊 2×2 Standard</button>
+                    <button type="button" class="btn btn-sm" id="btnCollagePreset6">🏆 6er-Komplett</button>
+                    <button type="button" class="btn btn-sm" id="btnCollagePresetCards">🃏 Streamer-Grid</button>
+                </div>
+            </div>
+
+            <div class="collage-studio-grid">
+                <div class="collage-field">
+                    <label for="collageModeSelect">Modus</label>
+                    <select id="collageModeSelect">
+                        <option value="charts">Chart-Kollage</option>
+                        <option value="cards">Streamer-Grid (Karten)</option>
+                        <option value="sql">SQL-DSL</option>
+                    </select>
+                </div>
+                <div class="collage-field" id="collageScopeField">
+                    <label for="collageScopeSelect">Scope (Alle / Gruppe / Streamer)</label>
+                    <select id="collageScopeSelect">
+                        <option value="all">Alle Streamer</option>
+                    </select>
+                </div>
+                <div class="collage-field" id="collagePeriodField">
+                    <label for="collagePeriodSelect">Zeitraum</label>
+                    <select id="collagePeriodSelect">
+                        <option value="today">Heute</option>
+                        <option value="24h" selected>Letzte 24 Stunden</option>
+                        <option value="7d">Letzte 7 Tage</option>
+                        <option value="30d">Letzte 30 Tage</option>
+                        <option value="all">Gesamt (All-Time)</option>
+                    </select>
+                </div>
+                <div class="collage-field" id="collageMetricField">
+                    <label for="collageMetricSelect">Metrik</label>
+                    <select id="collageMetricSelect">
+                        <option value="eur" selected>Netto (EUR)</option>
+                        <option value="coins">Coins</option>
+                    </select>
+                </div>
+                <div class="collage-field" id="collageLayoutField">
+                    <label for="collageLayoutSelect">Raster</label>
+                    <select id="collageLayoutSelect">
+                        <option value="auto" selected>Automatisch</option>
+                        <option value="1x1">1×1</option>
+                        <option value="2x1">2×1</option>
+                        <option value="2x2">2×2</option>
+                        <option value="3x1">3×1</option>
+                        <option value="3x2">3×2</option>
+                        <option value="3x3">3×3</option>
+                    </select>
+                </div>
+                <div class="collage-field">
+                    <label for="collageTitleInput">Titel (optional)</label>
+                    <input type="text" id="collageTitleInput" maxlength="80" placeholder="z. B. Tages-Report" />
+                </div>
+            </div>
+
+            <div class="collage-views-row" id="collageViewsRow">
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="timeline" checked /> Verlauf</label>
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="streamers" checked /> Streamer</label>
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="timeofday" checked /> Tageszeit</label>
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="gifts" checked /> Geschenke</label>
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="gifters" /> Spender</label>
+                <label class="collage-view-chip"><input type="checkbox" name="collageView" value="hourly_rate" /> €/h (Stundenlohn)</label>
+            </div>
+
+            <div class="collage-sql-wrap is-hidden" id="collageSqlWrap">
+                <textarea class="collage-sql-input" id="collageSqlInput" placeholder="SELECT verlauf, streamer, stundenlohn, geschenke FROM ALL WHERE 7d AND eur GRID 2x2"></textarea>
+            </div>
+
+            <div class="collage-actions-bar">
+                <button type="button" class="btn btn-primary" id="btnCollageRender">🖼️ Kollage generieren</button>
+                <button type="button" class="btn" id="btnCollageRefresh">🔄 Neu rendern</button>
+                <a class="btn is-hidden" id="btnCollageDownload" download="tt-intelligence-collage.png" href="#">⬇️ PNG herunterladen</a>
+                <span class="muted mono" id="collageStatusText">Bereit.</span>
+            </div>
+
+            <div class="collage-preview-wrap is-hidden" id="collagePreviewWrap">
+                <div class="collage-preview-meta mono" id="collagePreviewMeta"></div>
+                <img class="collage-preview-img" id="collagePreviewImg" alt="Gerenderte Kollage" />
+            </div>
+        </div>
+    </section>
 </main>
 
 <footer class="app-footer">
@@ -1280,5 +1377,5 @@
     </div>
 </footer>
 
-<script src="static/dashboard.js?v=2.16.0"></script>
+<script src="static/dashboard.js?v=2.17.0"></script>
 {% endblock %}

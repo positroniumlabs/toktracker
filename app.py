@@ -68,6 +68,7 @@ from database import (
 from routers.access import router as access_router
 from routers.alerts import router as alerts_router
 from routers.api_keys import router as api_keys_router
+from routers.collages import router as collages_router
 from routers.exports import router as exports_router
 from routers.revenue import router as revenue_router
 from routers.system import router as system_router
@@ -3195,6 +3196,7 @@ app.include_router(system_router)
 app.include_router(access_router)
 app.include_router(alerts_router)
 app.include_router(api_keys_router)
+app.include_router(collages_router)
 
 
 if __name__ == "__main__":
