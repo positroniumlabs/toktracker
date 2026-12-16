@@ -108,6 +108,33 @@ services:
       retries: 3
 
   # ============================================================================
+  # 2b. tiklive Webcast Bridge (Node.js 22+ - sign-server-free Transport)
+  # ============================================================================
+  tiklive:
+    build:
+      context: ./services/tiklive
+      dockerfile: Dockerfile
+    container_name: toktracker_tiklive
+    restart: unless-stopped
+    logging: *default-logging
+    labels:
+      - autoheal=true
+    stop_grace_period: 15s
+    expose:
+      - "8090"
+    environment:
+      - TIKLIVE_HOST=0.0.0.0
+      - TIKLIVE_PORT=8090
+    networks:
+      - toktracker_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8090/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # ============================================================================
   # 3. TikTokLive Ingest Worker (Horizontal skalierbar per Lease-Sharding)
   # ============================================================================
   ingest:
@@ -136,10 +163,14 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
+      - TIKLIVE_BRIDGE_URL=${TIKLIVE_BRIDGE_URL:-ws://tiklive:8090/ws}
+      - TIKTOK_TRANSPORT_MODE=${TIKTOK_TRANSPORT_MODE:-hybrid}
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      tiklive:
         condition: service_healthy
     networks:
       - toktracker_net

@@ -17,6 +17,9 @@ from enum import Enum
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
+import websockets
+
+from services.ingest.tiklive_client import TikliveBridgeClient, TikliveBridgeError
 
 try:
     import uvloop  # Drop-in-Ersatz für den asyncio-Event-Loop (nur Linux/macOS)
@@ -830,6 +833,7 @@ class StreamerWorker:
         self._live_ended: bool = False
         self._offline_checks: int = 0
         self._sign_rate_limit_streak: int = 0
+        self._tiklive_cooldown_until: float = 0.0
         self._recent_chat_ids: "OrderedDict[str, None]" = OrderedDict()
         self._cleanup_lock = threading.Lock()
         self._cleanup_done = False
@@ -1171,17 +1175,15 @@ class StreamerWorker:
                 auto_monitor=self.diag.auto_reconnect,
             )
 
-            use_fallback = await asyncio.to_thread(_euler_fallback_remaining) > 0
-            client = self._create_configured_client(use_fallback_signer=use_fallback)
-            with self._lock:
-                self._client = client
-                self._stall_detected = False
-                self._live_ended = False
-                self._last_frame_mono = 0.0
-                self._connected_at_mono = 0.0
+            transport_mode = config.effective_transport_mode
+            use_tiklive = (
+                transport_mode in ("hybrid", "tiklive")
+                and config.has_tiklive_bridge
+                and time.monotonic() >= self._tiklive_cooldown_until
+            )
 
-            self._register_handlers(client)
-
+            use_fallback = False
+            client: Any = None
             ws_task: Optional[asyncio.Task] = None
             streak_watchdog: Optional[asyncio.Task] = None
             stall_watchdog: Optional[asyncio.Task] = None
@@ -1191,13 +1193,43 @@ class StreamerWorker:
             next_delay: Optional[float] = None
 
             try:
-                ws_task = await self._start_client_with_age_bypass(client)
+                if use_tiklive:
+                    try:
+                        ws_task = await self._start_tiklive_session()
+                    except (UserOfflineError, UserNotFoundError):
+                        raise
+                    except Exception as bridge_exc:
+                        if transport_mode == "hybrid" and TIKTOKLIVE_AVAILABLE:
+                            self._tiklive_cooldown_until = time.monotonic() + 60.0
+                            self._log(
+                                "WARNING",
+                                f"tiklive-Bridge nicht nutzbar ({bridge_exc}) – falle für 60s auf TikTokLive zurück.",
+                            )
+                            use_tiklive = False
+                        else:
+                            raise
+
+                if not use_tiklive:
+                    use_fallback = await asyncio.to_thread(_euler_fallback_remaining) > 0
+                    client = self._create_configured_client(use_fallback_signer=use_fallback)
+                    with self._lock:
+                        self._client = client
+                        self._stall_detected = False
+                        self._live_ended = False
+                        self._last_frame_mono = 0.0
+                        self._connected_at_mono = 0.0
+                    self._register_handlers(client)
+                    ws_task = await self._start_client_with_age_bypass(client)
+                    client_for_watchdog = client
+                else:
+                    client_for_watchdog = self._client
+
                 with self._lock:
                     if self._connected_at_mono <= 0:
                         self._connected_at_mono = time.monotonic()
                     if self._last_frame_mono <= 0:
                         self._last_frame_mono = time.monotonic()
-                    if self.diag.state != "connected":
+                    if self.diag.state != "connected" and not use_tiklive:
                         # Falls der Connect-Event-Handler (noch) nicht lief.
                         self.diag.state = "connected"
                     connected_at = self._connected_at_mono
@@ -1206,7 +1238,7 @@ class StreamerWorker:
                     self.diag.last_disconnect_reason = ""
 
                 streak_watchdog = asyncio.create_task(self._streak_watchdog_loop())
-                stall_watchdog = asyncio.create_task(self._connection_watchdog(client, ws_task))
+                stall_watchdog = asyncio.create_task(self._connection_watchdog(client_for_watchdog, ws_task))
                 try:
                     await ws_task
                 except asyncio.CancelledError:
@@ -1265,6 +1297,14 @@ class StreamerWorker:
 
             except Exception as exc:
                 connection_failed = True
+                if use_tiklive and transport_mode == "hybrid" and isinstance(
+                    exc, (TikliveBridgeError, OSError, websockets.WebSocketException, TimeoutError)
+                ):
+                    self._tiklive_cooldown_until = time.monotonic() + 60.0
+                    self._log(
+                        "WARNING",
+                        f"tiklive-Bridge unterbrochen ({exc}) – nächster Versuch nutzt TikTokLive-Fallback.",
+                    )
                 reason = classify_disconnect(exc)
                 err_name = type(exc).__name__
                 err_text = f"{err_name}: {exc}"
@@ -1622,6 +1662,263 @@ class StreamerWorker:
         with self._lock:
             self._last_frame_mono = time.monotonic()
 
+    async def _on_connected_common(
+        self,
+        room_id: str,
+        room_info: Optional[Dict[str, Any]] = None,
+        gift_info: Any = None,
+        client: Any = None,
+    ) -> None:
+        self._cache_gift_catalog(gift_info)
+        if not self._gift_catalog_cache:
+            self._gift_catalog_cache.update(_global_gift_catalog_snapshot())
+
+        title = ""
+        display_name = None
+        avatar_url = None
+        if isinstance(room_info, dict):
+            title = str(room_info.get("title") or "")
+            owner = room_info.get("owner") or {}
+            if isinstance(owner, dict):
+                self._owner_user_id = str(owner.get("id") or owner.get("id_str") or owner.get("user_id") or "")
+                display_name = owner.get("nickname")
+                avatar_thumb = owner.get("avatar_thumb") or {}
+                if isinstance(avatar_thumb, dict):
+                    urls = avatar_thumb.get("url_list") or []
+                    if urls:
+                        avatar_url = urls[0]
+
+        active_before = await asyncio.to_thread(get_active_stream_session, self.streamer_id)
+        session_id = await asyncio.to_thread(
+            start_stream_session,
+            streamer_id=self.streamer_id,
+            room_id=room_id,
+            title=title,
+        )
+        is_new_session = (
+            active_before is None
+            or int(active_before.get("id") or 0) != int(session_id)
+        )
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            self.diag.state = "connected"
+            self.diag.room_id = room_id
+            self.diag.session_id = session_id
+            self.diag.connected_since = now_iso
+            self.diag.connected_for_seconds = 0
+            self.diag.last_event_at = now_iso
+            self.diag.last_error = ""
+            self.diag.last_disconnect_reason = ""
+            self.diag.close_code = 0
+            self.diag.backoff_seconds = 0.0
+            self.diag.next_retry_at = None
+            self._connected_at_mono = time.monotonic()
+            self._offline_checks = 0
+            self._sign_rate_limit_streak = 0
+            self._stall_detected = False
+            self._live_ended = False
+            if is_new_session:
+                self.diag.gifts_received_session = 0
+                self.diag.coins_received_session = 0
+
+        await asyncio.to_thread(
+            update_streamer_runtime_state,
+            self.username,
+            is_live=True,
+            is_tracking=True,
+            room_id=room_id,
+            display_name=display_name,
+            avatar_url=avatar_url,
+            last_error="",
+        )
+        self._log("INFO", f"Verbunden mit Live-Stream (Room {room_id}, Session #{session_id}).")
+
+        if is_new_session:
+            stream_urls = _extract_stream_urls(room_info)
+            if not stream_urls and room_id:
+                fetched_info: Any = None
+                fetch_fn = getattr(getattr(client, "web", None), "fetch_room_info", None)
+                if callable(fetch_fn):
+                    try:
+                        fetched_info = await fetch_fn(room_id=int(room_id))
+                    except Exception:
+                        fetched_info = None
+                if not _extract_stream_urls(fetched_info) and TIKTOKLIVE_AVAILABLE and TikTokLiveClient is not None:
+                    web_cookies = getattr(getattr(client, "web", None), "cookies", None)
+                    has_session = bool(web_cookies and web_cookies.get("sessionid"))
+                    if has_session or client is None:
+                        try:
+                            anon_kwargs: Dict[str, Any] = {}
+                            if config.tiktok_web_proxy:
+                                anon_kwargs["web_proxy"] = httpx.Proxy(config.tiktok_web_proxy)
+                            anon_client = TikTokLiveClient(unique_id=self.username, **anon_kwargs)
+                            fetched_info = await anon_client.web.fetch_room_info(room_id=int(room_id))
+                        except Exception:
+                            pass
+                if isinstance(fetched_info, dict) and fetched_info:
+                    stream_urls = _extract_stream_urls(fetched_info)
+                    if not title:
+                        title = str(fetched_info.get("title") or "")
+                    owner = fetched_info.get("owner") or {}
+                    if isinstance(owner, dict):
+                        if not display_name:
+                            display_name = owner.get("nickname")
+                        if not avatar_url:
+                            avatar_thumb = owner.get("avatar_thumb") or {}
+                            if isinstance(avatar_thumb, dict):
+                                urls = avatar_thumb.get("url_list") or []
+                                if urls:
+                                    avatar_url = urls[0]
+
+            await self._publish_live_status_event(
+                session_id=session_id,
+                room_id=room_id,
+                title=title,
+                display_name=display_name,
+                avatar_url=avatar_url,
+                timestamp=now_iso,
+                flv_url=stream_urls.get("flv_url", ""),
+                hls_url=stream_urls.get("hls_url", ""),
+            )
+
+    async def _on_viewers_common(self, viewers: int) -> None:
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            self.diag.current_viewers = viewers
+            is_new_peak = viewers > self.diag.peak_viewers
+            self.diag.peak_viewers = max(self.diag.peak_viewers, viewers)
+            self.diag.last_event_at = now_iso
+            sess_id = self.diag.session_id
+
+        now_mono = time.monotonic()
+        should_update_db = (
+            (now_mono - self._last_viewer_db_update >= 25.0)
+            or is_new_peak
+            or (abs(viewers - self._last_saved_viewers) >= 50)
+        )
+        if should_update_db:
+            self._last_viewer_db_update = now_mono
+            self._last_saved_viewers = viewers
+            await asyncio.to_thread(self._persist_viewer_stats, viewers, sess_id)
+
+    async def _on_live_end_common(self) -> None:
+        self._mark_frame()
+        with self._lock:
+            self._live_ended = True
+        await asyncio.to_thread(self._finish_active_battle_if_any)
+        await asyncio.to_thread(self._flush_all_pending_streaks)
+        await asyncio.to_thread(self._flush_chat_buffer)
+        await asyncio.to_thread(self._end_active_session)
+        with self._lock:
+            self.diag.current_viewers = 0
+            self.diag.last_disconnect_reason = DisconnectReason.STREAM_END.value
+        await asyncio.to_thread(
+            update_streamer_runtime_state,
+            self.username,
+            is_live=False,
+            current_viewers=0,
+        )
+        self._log("INFO", "Streamer hat den Live-Stream beendet (LiveEndEvent).")
+
+    async def _on_disconnect_common(self) -> None:
+        await asyncio.to_thread(self._finish_active_battle_if_any)
+        await asyncio.to_thread(self._flush_all_pending_streaks)
+        await asyncio.to_thread(self._flush_chat_buffer)
+        with self._lock:
+            self.diag.current_viewers = 0
+            if not self.diag.last_disconnect_reason:
+                self.diag.last_disconnect_reason = "disconnect_event"
+        await asyncio.to_thread(
+            update_streamer_runtime_state,
+            self.username,
+            is_live=False,
+            current_viewers=0,
+        )
+        self._log("INFO", "WebSocket-Verbindung getrennt.")
+
+    async def _start_tiklive_session(self) -> asyncio.Task:
+        cookie_header = None
+        if config.has_tiktok_session:
+            cookie_header = f"sessionid={config.tiktok_session_id}; tt-target-idc={config.tiktok_target_idc}"
+        bridge_client = TikliveBridgeClient(
+            bridge_url=config.tiklive_bridge_url,
+            username=self.username,
+            cookie_header=cookie_header,
+            ping_interval=config.tiktok_ws_ping_interval,
+            ping_timeout=config.tiktok_ws_ping_timeout,
+        )
+        with self._lock:
+            self._client = bridge_client
+            self._stall_detected = False
+            self._live_ended = False
+            self._last_frame_mono = 0.0
+            self._connected_at_mono = 0.0
+            self.diag.transport = "tiklive"
+            self.diag.authenticated_session = bool(cookie_header)
+
+        connected_event = asyncio.Event()
+        startup_error: List[BaseException] = []
+
+        async def _on_connected(room_id: str, ws_host: str) -> None:
+            await self._on_connected_common(room_id=room_id)
+            connected_event.set()
+
+        async def _on_event(kind: str, ns: Any) -> None:
+            if kind == "gift":
+                try:
+                    await self._process_gift_event(ns)
+                except Exception as exc:
+                    self._log("ERROR", f"Fehler bei GiftEvent-Verarbeitung: {exc}")
+            elif kind == "viewers":
+                await self._on_viewers_common(int(getattr(ns, "total", 0) or 0))
+            elif kind == "comment":
+                try:
+                    self._process_comment_event(ns)
+                except Exception:
+                    pass
+            elif kind == "battle":
+                try:
+                    self._handle_battle_event(ns)
+                except Exception as exc:
+                    self._log("ERROR", f"Fehler bei LinkMicBattleEvent-Verarbeitung: {exc}")
+            elif kind == "armies":
+                try:
+                    self._handle_armies_event(ns)
+                except Exception as exc:
+                    self._log("ERROR", f"Fehler bei LinkMicArmiesEvent-Verarbeitung: {exc}")
+
+        async def _on_disconnected(reason: str, detail: Optional[str]) -> None:
+            await self._on_disconnect_common()
+
+        async def _runner() -> None:
+            try:
+                await bridge_client.run(
+                    on_frame=self._mark_frame,
+                    on_connected=_on_connected,
+                    on_event=_on_event,
+                    on_stream_end=self._on_live_end_common,
+                    on_disconnected=_on_disconnected,
+                )
+            except BaseException as exc:
+                if not connected_event.is_set():
+                    startup_error.append(exc)
+                    connected_event.set()
+                raise
+            finally:
+                if not connected_event.is_set():
+                    connected_event.set()
+
+        ws_task = asyncio.create_task(_runner())
+        await connected_event.wait()
+        if startup_error:
+            try:
+                await ws_task
+            except BaseException:
+                pass
+            raise startup_error[0]
+        return ws_task
+
     def _register_handlers(self, client: Any) -> None:
         if TIKTOKLIVE_AVAILABLE and WebsocketResponseEvent is not None:
             @client.on(WebsocketResponseEvent)
@@ -1634,178 +1931,26 @@ class StreamerWorker:
             room_id = str(getattr(client, "room_id", "") or "")
             room_info = getattr(client, "room_info", None) or {}
             gift_info = getattr(client, "gift_info", None)
-
-            self._cache_gift_catalog(gift_info)
-            if not self._gift_catalog_cache:
-                self._gift_catalog_cache.update(_global_gift_catalog_snapshot())
-
-            title = ""
-            display_name = None
-            avatar_url = None
-            if isinstance(room_info, dict):
-                title = str(room_info.get("title") or "")
-                owner = room_info.get("owner") or {}
-                if isinstance(owner, dict):
-                    self._owner_user_id = str(owner.get("id") or owner.get("id_str") or owner.get("user_id") or "")
-                    display_name = owner.get("nickname")
-                    avatar_thumb = owner.get("avatar_thumb") or {}
-                    if isinstance(avatar_thumb, dict):
-                        urls = avatar_thumb.get("url_list") or []
-                        if urls:
-                            avatar_url = urls[0]
-
-            active_before = await asyncio.to_thread(get_active_stream_session, self.streamer_id)
-            session_id = await asyncio.to_thread(
-                start_stream_session,
-                streamer_id=self.streamer_id,
+            await self._on_connected_common(
                 room_id=room_id,
-                title=title,
+                room_info=room_info if isinstance(room_info, dict) else {},
+                gift_info=gift_info,
+                client=client,
             )
-            is_new_session = (
-                active_before is None
-                or int(active_before.get("id") or 0) != int(session_id)
-            )
-
-            now_iso = datetime.now().isoformat(timespec="seconds")
-            with self._lock:
-                self.diag.state = "connected"
-                self.diag.room_id = room_id
-                self.diag.session_id = session_id
-                self.diag.connected_since = now_iso
-                self.diag.connected_for_seconds = 0
-                self.diag.last_event_at = now_iso
-                self.diag.last_error = ""
-                self.diag.last_disconnect_reason = ""
-                self.diag.close_code = 0
-                self.diag.backoff_seconds = 0.0
-                self.diag.next_retry_at = None
-                self._connected_at_mono = time.monotonic()
-                self._offline_checks = 0
-                self._sign_rate_limit_streak = 0
-                self._stall_detected = False
-                self._live_ended = False
-                if is_new_session:
-                    self.diag.gifts_received_session = 0
-                    self.diag.coins_received_session = 0
-
-            await asyncio.to_thread(
-                update_streamer_runtime_state,
-                self.username,
-                is_live=True,
-                is_tracking=True,
-                room_id=room_id,
-                display_name=display_name,
-                avatar_url=avatar_url,
-                last_error="",
-            )
-            self._log("INFO", f"Verbunden mit Live-Stream (Room {room_id}, Session #{session_id}).")
-
-            if is_new_session:
-                stream_urls = _extract_stream_urls(room_info)
-                if not stream_urls and room_id:
-                    fetched_info: Any = None
-                    fetch_fn = getattr(getattr(client, "web", None), "fetch_room_info", None)
-                    if callable(fetch_fn):
-                        try:
-                            fetched_info = await fetch_fn(room_id=int(room_id))
-                        except Exception:
-                            fetched_info = None
-                    if not _extract_stream_urls(fetched_info) and TIKTOKLIVE_AVAILABLE and TikTokLiveClient is not None:
-                        web_cookies = getattr(getattr(client, "web", None), "cookies", None)
-                        if web_cookies and web_cookies.get("sessionid"):
-                            try:
-                                anon_kwargs: Dict[str, Any] = {}
-                                if config.tiktok_web_proxy:
-                                    anon_kwargs["web_proxy"] = httpx.Proxy(config.tiktok_web_proxy)
-                                anon_client = TikTokLiveClient(unique_id=self.username, **anon_kwargs)
-                                fetched_info = await anon_client.web.fetch_room_info(room_id=int(room_id))
-                            except Exception:
-                                pass
-                    if isinstance(fetched_info, dict) and fetched_info:
-                        stream_urls = _extract_stream_urls(fetched_info)
-                        if not title:
-                            title = str(fetched_info.get("title") or "")
-                        owner = fetched_info.get("owner") or {}
-                        if isinstance(owner, dict):
-                            if not display_name:
-                                display_name = owner.get("nickname")
-                            if not avatar_url:
-                                avatar_thumb = owner.get("avatar_thumb") or {}
-                                if isinstance(avatar_thumb, dict):
-                                    urls = avatar_thumb.get("url_list") or []
-                                    if urls:
-                                        avatar_url = urls[0]
-
-                await self._publish_live_status_event(
-                    session_id=session_id,
-                    room_id=room_id,
-                    title=title,
-                    display_name=display_name,
-                    avatar_url=avatar_url,
-                    timestamp=now_iso,
-                    flv_url=stream_urls.get("flv_url", ""),
-                    hls_url=stream_urls.get("hls_url", ""),
-                )
 
         @client.on(RoomUserSeqEvent)
         async def on_room_user_seq(event: RoomUserSeqEvent) -> None:
             self._mark_frame()
             viewers = int(getattr(event, "total", 0) or 0)
-            now_iso = datetime.now().isoformat(timespec="seconds")
-            with self._lock:
-                self.diag.current_viewers = viewers
-                is_new_peak = viewers > self.diag.peak_viewers
-                self.diag.peak_viewers = max(self.diag.peak_viewers, viewers)
-                self.diag.last_event_at = now_iso
-                sess_id = self.diag.session_id
-
-            now_mono = time.monotonic()
-            should_update_db = (
-                (now_mono - self._last_viewer_db_update >= 25.0) or
-                is_new_peak or
-                (abs(viewers - self._last_saved_viewers) >= 50)
-            )
-            if should_update_db:
-                self._last_viewer_db_update = now_mono
-                self._last_saved_viewers = viewers
-                await asyncio.to_thread(self._persist_viewer_stats, viewers, sess_id)
+            await self._on_viewers_common(viewers)
 
         @client.on(LiveEndEvent)
         async def on_live_end(event: LiveEndEvent) -> None:
-            self._mark_frame()
-            with self._lock:
-                self._live_ended = True
-            await asyncio.to_thread(self._finish_active_battle_if_any)
-            await asyncio.to_thread(self._flush_all_pending_streaks)
-            await asyncio.to_thread(self._flush_chat_buffer)
-            await asyncio.to_thread(self._end_active_session)
-            with self._lock:
-                self.diag.current_viewers = 0
-                self.diag.last_disconnect_reason = DisconnectReason.STREAM_END.value
-            await asyncio.to_thread(
-                update_streamer_runtime_state,
-                self.username,
-                is_live=False,
-                current_viewers=0,
-            )
-            self._log("INFO", "Streamer hat den Live-Stream beendet (LiveEndEvent).")
+            await self._on_live_end_common()
 
         @client.on(DisconnectEvent)
         async def on_disconnect(event: DisconnectEvent) -> None:
-            await asyncio.to_thread(self._finish_active_battle_if_any)
-            await asyncio.to_thread(self._flush_all_pending_streaks)
-            await asyncio.to_thread(self._flush_chat_buffer)
-            with self._lock:
-                self.diag.current_viewers = 0
-                if not self.diag.last_disconnect_reason:
-                    self.diag.last_disconnect_reason = "disconnect_event"
-            await asyncio.to_thread(
-                update_streamer_runtime_state,
-                self.username,
-                is_live=False,
-                current_viewers=0,
-            )
-            self._log("INFO", "WebSocket-Verbindung getrennt.")
+            await self._on_disconnect_common()
 
         @client.on(GiftEvent)
         async def on_gift(event: GiftEvent) -> None:

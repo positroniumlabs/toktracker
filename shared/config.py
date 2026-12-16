@@ -156,7 +156,14 @@ class AppConfig:
     tiktok_session_id: str = os.getenv("TIKTOK_SESSION_ID", "").strip()
     tiktok_target_idc: str = os.getenv("TIKTOK_TARGET_IDC", "eu-ttp2").strip()
 
-    # EulerStream Sign-API-Key (wird von TikTokLive intern für WebSocket-Signierung genutzt)
+    # Transport-Modus: "hybrid" (tiklive primär, TikTokLive als Fallback), "tiklive", "tiktoklive"
+    tiktok_transport_mode: str = (
+        os.getenv("TIKTOK_TRANSPORT_MODE", "hybrid").strip().lower() or "hybrid"
+    )
+    # Interne URL des Node.js tiklive-Bridge-Services
+    tiklive_bridge_url: str = os.getenv("TIKLIVE_BRIDGE_URL", "ws://tiklive:8090/ws").strip()
+
+    # EulerStream Sign-API-Key (nur noch für TikTokLive-Fallback / Legacy-Modus nötig)
     tiktok_sign_api_key: str = os.getenv("TIKTOK_SIGN_API_KEY", "").strip()
     # Optionaler lokaler Fallback-Signer (z.B. http://signer:8080), wenn EulerStream 429 meldet
     tiktok_fallback_sign_url: str = os.getenv("TIKTOK_FALLBACK_SIGN_URL", "").strip().rstrip("/")
@@ -360,6 +367,15 @@ class AppConfig:
         return bool(self.tiktok_session_id)
 
     @property
+    def has_tiklive_bridge(self) -> bool:
+        return bool(self.tiklive_bridge_url)
+
+    @property
+    def effective_transport_mode(self) -> str:
+        mode = (self.tiktok_transport_mode or "hybrid").strip().lower()
+        return mode if mode in ("hybrid", "tiklive", "tiktoklive") else "hybrid"
+
+    @property
     def has_sign_api_key(self) -> bool:
         return bool(self.tiktok_sign_api_key)
 
@@ -414,6 +430,8 @@ class AppConfig:
             "tiktok_target_idc": self.tiktok_target_idc if self.has_tiktok_session else "",
             "has_sign_api_key": self.has_sign_api_key,
             "has_fallback_sign_url": self.has_fallback_sign_url,
+            "tiktok_transport_mode": self.effective_transport_mode,
+            "has_tiklive_bridge": self.has_tiklive_bridge,
             "sign_api_key_masked": _mask_secret(self.tiktok_sign_api_key),
             "access_gate": self.access_gate,
             "landing_page_enabled": self.landing_page_enabled,
