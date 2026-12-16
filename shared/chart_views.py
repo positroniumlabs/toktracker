@@ -39,7 +39,7 @@ from shared.widget_chart import (
 if TYPE_CHECKING:  # pragma: no cover - nur für Typen
     from shared.widget_chart import ChartWidget
 
-CHART_VIEWS = ("timeline", "streamers", "timeofday", "gifts", "gifters")
+CHART_VIEWS = ("timeline", "streamers", "timeofday", "gifts", "gifters", "hourly_rate")
 DEFAULT_CHART_VIEW = "timeline"
 
 VIEW_LABELS = {
@@ -48,6 +48,7 @@ VIEW_LABELS = {
     "timeofday": "TAGESZEIT",
     "gifts": "GESCHENKE",
     "gifters": "SPENDER",
+    "hourly_rate": "€/H",
 }
 
 VIEW_TITLES = {
@@ -56,6 +57,7 @@ VIEW_TITLES = {
     "timeofday": "TAGESZEIT-MUSTER",
     "gifts": "GESCHENKE-VERTEILUNG",
     "gifters": "TOP-SPENDER",
+    "hourly_rate": "EINKOMMEN / STUNDE",
 }
 
 _KIND_BY_VIEW = {
@@ -64,6 +66,7 @@ _KIND_BY_VIEW = {
     "timeofday": "vbar",
     "gifts": "donut",
     "gifters": "hbar",
+    "hourly_rate": "hbar",
 }
 
 _VIEW_ALIASES = {
@@ -98,6 +101,12 @@ _VIEW_ALIASES = {
     "donor": "gifters",
     "top_gifters": "gifters",
     "supporter": "gifters",
+    "hourly_rate": "hourly_rate",
+    "hourly": "hourly_rate",
+    "stundenlohn": "hourly_rate",
+    "rate": "hourly_rate",
+    "eur_h": "hourly_rate",
+    "effizienz": "hourly_rate",
 }
 
 _PALETTE = (
@@ -184,6 +193,8 @@ class ChartViewSeries:
     group_name: str = ""
     highlight: int = -1
     caption_override: str = ""
+    hourly_rate: float = 0.0
+    stream_hours: float = 0.0
 
     @property
     def period_label(self) -> str:
@@ -203,11 +214,13 @@ class ChartViewSeries:
 
     @property
     def total_text(self) -> str:
-        return _format_value(self.total, self.metric)
+        text = _format_value(self.total, self.metric)
+        return f"{text}/h" if self.view == "hourly_rate" else text
 
     @property
     def peak_text(self) -> str:
-        return _format_value(self.peak, self.metric)
+        text = _format_value(self.peak, self.metric)
+        return f"{text}/h" if self.view == "hourly_rate" else text
 
     @property
     def scope_prefix(self) -> str:
@@ -512,11 +525,62 @@ def _load_gifters(
     )
 
 
+def _load_hourly_rate(
+    data: Dict[str, Any],
+    period: str,
+    metric: str,
+    streamer_id: Optional[int],
+    streamer_name: str,
+) -> ChartViewSeries:
+    rows = list(data.get("streamers_ranking") or [])
+    items = []
+    for row in rows:
+        mins = int(row.get("stream_minutes") or 0)
+        if mins <= 0:
+            continue
+        val = float(row.get("coins_per_hour" if metric == "coins" else "eur_per_hour") or 0.0)
+        sec = float(row.get("eur_per_hour" if metric == "coins" else "coins_per_hour") or 0.0)
+        if val <= 0 and sec <= 0:
+            continue
+        hours = mins / 60.0
+        items.append((f"@{row.get('username') or ''} ({hours:.1f}h)", val, sec))
+    items.sort(key=lambda item: item[1], reverse=True)
+    items = items[:_MAX_ROWS]
+    if not items:
+        return _empty_view(
+            "hourly_rate", period, metric, streamer_id, streamer_name,
+            VIEW_TITLES["hourly_rate"],
+        )
+    totals = data.get("totals") or {}
+    total_rate = float(
+        totals.get("coins_per_hour" if metric == "coins" else "eur_per_hour", 0.0) or 0.0
+    )
+    total_hours = float(totals.get("total_stream_minutes", 0) or 0) / 60.0
+    return ChartViewSeries(
+        view="hourly_rate",
+        period=period,
+        metric=metric,
+        kind="hbar",
+        labels=tuple(item[0] for item in items),
+        values=tuple(item[1] for item in items),
+        secondary=tuple(item[2] for item in items),
+        title=VIEW_TITLES["hourly_rate"],
+        subtitle=f"TOP {len(items)} · {total_hours:.1f}H STREAMZEIT",
+        total=total_rate,
+        peak=max((item[1] for item in items), default=0.0),
+        streamer_id=streamer_id,
+        streamer_name=streamer_name,
+        hourly_rate=total_rate,
+        stream_hours=total_hours,
+    )
+
+
 _LOADERS = {
     "streamers": _load_streamers,
     "timeofday": _load_time_of_day,
     "gifts": _load_gifts,
     "gifters": _load_gifters,
+    "hourly_rate": _load_hourly_rate,
 }
 
 
@@ -569,13 +633,18 @@ def load_chart_view(
     data = _load_analytics(streamer_id, norm_period, force_refresh, group_id)
     loader = _LOADERS[norm_view]
     series = loader(data, norm_period, norm_metric, streamer_id, clean_name)
-    if group_id or clean_group:
+    totals = data.get("totals") or {}
+    rate = float(totals.get("coins_per_hour" if norm_metric == "coins" else "eur_per_hour", 0.0) or 0.0)
+    hours = float(totals.get("total_stream_minutes", 0) or 0) / 60.0
+    if group_id or clean_group or rate > 0 or hours > 0:
         from dataclasses import replace
 
         series = replace(
             series,
-            group_id=group_id,
-            group_name=clean_group,
+            group_id=group_id if (group_id or clean_group) else series.group_id,
+            group_name=clean_group if (group_id or clean_group) else series.group_name,
+            hourly_rate=rate if rate > 0 else series.hourly_rate,
+            stream_hours=hours if hours > 0 else series.stream_hours,
         )
     return series
 

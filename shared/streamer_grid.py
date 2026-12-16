@@ -125,6 +125,7 @@ def _fingerprint(
                     int(row.get("total_coins") or 0),
                     round(float(row.get("eur_net") or 0.0), 4),
                     int(row.get("gift_events_count") or 0),
+                    int(row.get("stream_minutes") or 0),
                 ]
                 for row in rows
             ],
@@ -293,15 +294,19 @@ def _render_grid(
 
         gifts = int(row.get("gift_events_count") or 0)
         pct = float(row.get("pct_of_total") or 0.0)
-        avg_gift = ""
-        if gifts > 0:
-            if metric == "coins":
-                avg_gift = f" · Ø {format_coins(coins_value / gifts)}"
-            else:
-                avg_gift = f" · Ø € {format_eur(eur_value / gifts)}"
+        rate_part = ""
+        if metric == "coins":
+            cph = int(row.get("coins_per_hour") or 0)
+            if cph > 0:
+                rate_part = f" · {format_coins(cph)}/h"
+        else:
+            eph = float(row.get("eur_per_hour") or 0.0)
+            if eph > 0:
+                rate_part = f" · €{format_eur(eph)}/h"
+        detail_line = f"{gifts:,} Gifts · {pct:.1f}%{rate_part}".replace(",", ".")
         draw.text(
             (x + 16, y + 156),
-            f"{gifts:,} Gifts · {pct:.1f}%{avg_gift}".replace(",", "."),
+            detail_line,
             font=font_detail,
             fill=_MUTED,
         )

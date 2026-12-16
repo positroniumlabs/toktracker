@@ -353,13 +353,23 @@ def _draw_view_header(
             if series.metric == "eur"
             else f"{format_coins(avg_val)} Coins"
         )
+        suffix_h = "/h" if series.view == "hourly_rate" else ""
+        rate_part = ""
+        if series.view != "hourly_rate" and getattr(series, "hourly_rate", 0.0) > 0:
+            r_val = float(series.hourly_rate)
+            rate_str = (
+                f"€ {format_eur(r_val)}/h"
+                if series.metric == "eur"
+                else f"{format_coins(r_val)}/h"
+            )
+            rate_part = f" · {rate_str}"
         if series.view == "timeofday" and 0 <= series.highlight < len(series.labels):
             peak_lbl = series.labels[series.highlight]
-            info = f"PEAK {peak_lbl} ({series.peak_text}) · Ø {avg_text}/H"
+            info = f"PEAK {peak_lbl} ({series.peak_text}) · Ø {avg_text}/H{rate_part}"
         elif series.subtitle:
-            info = f"{series.subtitle} · PEAK {series.peak_text} · Ø {avg_text}"
+            info = f"{series.subtitle} · PEAK {series.peak_text} · Ø {avg_text}{suffix_h}{rate_part}"
         else:
-            info = f"PEAK {series.peak_text} · Ø {avg_text}"
+            info = f"PEAK {series.peak_text} · Ø {avg_text}{suffix_h}{rate_part}"
     else:
         info = "Keine Daten im Zeitraum."
     draw.text((pad_x, 126 * scale), info, font=muted_font, fill=_MUTED)
@@ -430,12 +440,19 @@ def _render_hbar_png(series: ChartViewSeries) -> bytes:
         value_text = (
             f"€ {format_eur(value)}" if series.metric == "eur" else format_coins(value)
         )
+        if series.view == "hourly_rate":
+            value_text = f"{value_text}/h"
         sec_text = ""
         if index < len(series.secondary) and float(series.secondary[index] or 0.0) > 0:
             sec_val = float(series.secondary[index])
             sec_metric = "coins" if series.metric == "eur" else "eur"
-            sec_text = f" · {_compact_metric(sec_val, sec_metric)}"
-        full_val = f"{value_text} ({pct:.0f}%){sec_text}"
+            sec_unit = "/h" if series.view == "hourly_rate" else ""
+            sec_text = f" · {_compact_metric(sec_val, sec_metric)}{sec_unit}"
+        full_val = (
+            f"{value_text}{sec_text}"
+            if series.view == "hourly_rate"
+            else f"{value_text} ({pct:.0f}%){sec_text}"
+        )
         draw.text(
             (x1, cy),
             full_val,

@@ -2899,7 +2899,7 @@ class TelegramBotService:
                 "<code>/collage SELECT ansichten FROM scope "
                 "WHERE 7d AND eur GRID 2x2 TITLE '...'</code>",
                 "▪ <b>Ansichten:</b> <code>verlauf, streamer, tageszeit, "
-                "geschenke, spender</code>",
+                "geschenke, spender, stundenlohn</code>",
                 "▪ <b>Scope:</b> <code>@name</code>, <code>STREAMER name</code>, "
                 "<code>GROUP \"Team Name\"</code>, <code>ALL</code>",
                 "▪ <b>WHERE:</b> <code>period=7d AND metric=eur</code> "
@@ -3137,8 +3137,8 @@ class TelegramBotService:
                 callback_data=f"collage_run:{scope_token}:{period}:{metric}:15:0",
             ),
             InlineKeyboardButton(
-                "🏆 5er-KOMPLETT",
-                callback_data=f"collage_run:{scope_token}:{period}:{metric}:31:0",
+                "🏆 6er-KOMPLETT",
+                callback_data=f"collage_run:{scope_token}:{period}:{metric}:63:0",
             ),
             InlineKeyboardButton(
                 "🃏 STREAMER-GRID",

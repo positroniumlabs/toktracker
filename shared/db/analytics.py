@@ -1298,6 +1298,67 @@ def get_analytics_data(
                 tuple(ranking_agg_params) + tuple(ranking_scope_params),
             ).fetchall()
 
+        # 7b. Gesamte Stream-Dauer im Scope & Zeitraum (ohne LIMIT 25)
+        session_cutoff_sql, session_cutoff_params = _cutoff_clause("ss.started_at", cutoff)
+        duration_rows = conn.execute(
+            f"""
+            SELECT
+                ss.streamer_id,
+                COUNT(*) AS sessions_count,
+                COALESCE(
+                    SUM(
+                        GREATEST(
+                            60,
+                            TIMESTAMPDIFF(
+                                SECOND,
+                                ss.started_at,
+                                COALESCE(
+                                    ss.ended_at,
+                                    CASE WHEN ss.status = 'active' THEN NOW() ELSE ss.started_at END
+                                )
+                            )
+                        )
+                    ),
+                    0
+                ) AS total_seconds
+            FROM stream_sessions ss
+            WHERE {session_scope}{session_cutoff_sql}
+            GROUP BY ss.streamer_id
+            """,
+            tuple(session_scope_params) + tuple(session_cutoff_params),
+        ).fetchall()
+        streamer_minutes_map: Dict[int, int] = {}
+        streamer_sessions_map: Dict[int, int] = {}
+        for dr in duration_rows:
+            sid_key = int(dr["streamer_id"])
+            mins = max(0, int(round(float(dr["total_seconds"] or 0) / 60.0)))
+            streamer_minutes_map[sid_key] = mins
+            streamer_sessions_map[sid_key] = int(dr["sessions_count"] or 0)
+
+        # 7c. Chat-Aktivität & Super-Fan-Anteil im Zeitraum (Part A Metriken)
+        chat_row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS chat_messages_count,
+                COUNT(DISTINCT username) AS active_chatters
+            FROM chat_messages
+            WHERE {gift_scope}{cutoff_sql}
+            """,
+            tuple(gift_scope_params) + tuple(cutoff_params),
+        ).fetchone()
+        chat_messages_count = int(chat_row["chat_messages_count"] or 0) if chat_row else 0
+        active_chatters = int(chat_row["active_chatters"] or 0) if chat_row else 0
+
+        sf_row = conn.execute(
+            f"""
+            SELECT COALESCE(SUM(total_coins), 0) AS super_fan_coins
+            FROM gift_events
+            WHERE {gift_scope}{cutoff_sql} AND is_super_fan = 1
+            """,
+            tuple(gift_scope_params) + tuple(cutoff_params),
+        ).fetchone()
+        super_fan_coins = int(sf_row["super_fan_coins"] or 0) if sf_row else 0
+
         streamers_ranking: List[Dict[str, Any]] = []
         top_streamer_ids: List[int] = []
         for sr in streamer_ranking_rows:
@@ -1305,6 +1366,9 @@ def get_analytics_data(
             u_net = round(float(sr["usd_net_sum"] or 0.0), 2)
             e_net = round(float(sr["eur_net_sum"] or 0.0), 2)
             pct = round((c / total_coins * 100), 1) if (total_coins > 0 and not streamer_id) else (100.0 if c > 0 else 0.0)
+            sid_val = int(sr["id"])
+            s_mins = streamer_minutes_map.get(sid_val, 0)
+            s_hours = s_mins / 60.0 if s_mins > 0 else 0.0
             streamers_ranking.append({
                 "id": sr["id"],
                 "username": sr["username"],
@@ -1321,6 +1385,11 @@ def get_analytics_data(
                 "total_gifts_sent": int(sr["total_gifts_sent"] or 0),
                 "unique_gifters": int(sr["unique_gifters"] or 0),
                 "pct_of_total": pct,
+                "stream_minutes": s_mins,
+                "sessions_count": streamer_sessions_map.get(sid_val, 0),
+                "eur_per_hour": round(e_net / s_hours, 2) if s_hours > 0 else 0.0,
+                "usd_per_hour": round(u_net / s_hours, 2) if s_hours > 0 else 0.0,
+                "coins_per_hour": round(c / s_hours) if s_hours > 0 else 0,
             })
             if c > 0 and len(top_streamer_ids) < 5:
                 top_streamer_ids.append(sr["id"])
@@ -1367,7 +1436,6 @@ def get_analytics_data(
                 })
 
         # 9. Aufgezeichnete Sessions & Hourly Run-Rates
-        session_cutoff_sql, session_cutoff_params = _cutoff_clause("ss.started_at", cutoff)
         if use_rollups:
             sessions_rows = conn.execute(
                 f"""
@@ -1420,24 +1488,28 @@ def get_analytics_data(
 
         now_dt = datetime.now()
         sessions = []
-        total_session_minutes = 0
         for sr in sessions_rows:
             c = int(sr["session_coins"] or 0)
             u_net = round(float(sr["usd_net_sum"] or 0.0), 2)
             e_net = round(float(sr["eur_net_sum"] or 0.0), 2)
 
-            start_str = sr["started_at"]
-            end_str = sr["ended_at"]
+            start_val = sr["started_at"]
+            end_val = sr["ended_at"]
             duration_mins = 0
             try:
-                s_dt = datetime.fromisoformat(start_str)
-                e_dt = datetime.fromisoformat(end_str) if end_str else now_dt
+                s_dt = start_val if isinstance(start_val, datetime) else datetime.fromisoformat(str(start_val))
+                if end_val:
+                    e_dt = end_val if isinstance(end_val, datetime) else datetime.fromisoformat(str(end_val))
+                else:
+                    e_dt = now_dt if sr["status"] == "active" else s_dt
                 duration_mins = max(1, int(round((e_dt - s_dt).total_seconds() / 60)))
             except Exception:
                 duration_mins = 0
 
-            total_session_minutes += duration_mins
-            coins_per_hour = round(c / (duration_mins / 60)) if duration_mins > 0 else c
+            hours = duration_mins / 60.0 if duration_mins > 0 else 0.0
+            coins_per_hour = round(c / hours) if hours > 0 else c
+            eur_per_hour = round(e_net / hours, 2) if hours > 0 else 0.0
+            usd_per_hour = round(u_net / hours, 2) if hours > 0 else 0.0
 
             sessions.append({
                 "id": sr["id"],
@@ -1456,8 +1528,13 @@ def get_analytics_data(
                 "usd_net": u_net,
                 "session_gifts": int(sr["session_gifts"] or 0),
                 "coins_per_hour": coins_per_hour,
+                "eur_per_hour": eur_per_hour,
+                "usd_per_hour": usd_per_hour,
             })
 
+    total_stream_minutes = sum(streamer_minutes_map.values())
+    total_sessions_count = sum(streamer_sessions_map.values())
+    total_stream_hours = total_stream_minutes / 60.0 if total_stream_minutes > 0 else 0.0
     selected_group = get_streamer_group(group_id) if group_id else None
     result = {
         "period": period,
@@ -1484,8 +1561,17 @@ def get_analytics_data(
             "whale_share_top1_pct": whale_share_top1,
             "whale_share_top3_pct": whale_share_top3,
             "whale_share_top5_pct": whale_share_top5,
-            "sessions_count": len(sessions),
-            "total_stream_minutes": total_session_minutes,
+            "sessions_count": total_sessions_count,
+            "total_stream_minutes": total_stream_minutes,
+            "eur_per_hour": round(eur_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
+            "usd_per_hour": round(usd_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
+            "coins_per_hour": round(total_coins / total_stream_hours) if total_stream_hours > 0 else 0,
+            "gifts_per_hour": round(gift_events_cnt / total_stream_hours, 1) if total_stream_hours > 0 else 0.0,
+            "super_fan_coins": super_fan_coins,
+            "super_fan_pct": round(super_fan_coins / total_coins * 100.0, 1) if total_coins > 0 else 0.0,
+            "chat_messages_count": chat_messages_count,
+            "active_chatters": active_chatters,
+            "chat_to_gift_pct": round(unique_gifters / active_chatters * 100.0, 1) if active_chatters > 0 else 0.0,
         },
         "timeline": timeline,
         "multi_streamer_datasets": multi_streamer_datasets,
@@ -1729,10 +1815,44 @@ def get_streamer_grid_stats(period: str = "all") -> List[Dict[str, Any]]:
             (cutoff, cutoff),
         ).fetchall()
 
+        dur_rows = conn.execute(
+            """
+            SELECT
+                ss.streamer_id,
+                COALESCE(
+                    SUM(
+                        GREATEST(
+                            60,
+                            TIMESTAMPDIFF(
+                                SECOND,
+                                ss.started_at,
+                                COALESCE(
+                                    ss.ended_at,
+                                    CASE WHEN ss.status = 'active' THEN NOW() ELSE ss.started_at END
+                                )
+                            )
+                        )
+                    ),
+                    0
+                ) AS total_seconds
+            FROM stream_sessions ss
+            WHERE (? IS NULL OR ss.started_at >= ?)
+            GROUP BY ss.streamer_id
+            """,
+            (cutoff, cutoff),
+        ).fetchall()
+
+    minutes_by_streamer = {
+        int(r["streamer_id"]): max(0, int(round(float(r["total_seconds"] or 0) / 60.0)))
+        for r in dur_rows
+    }
     total_coins = sum(int(row["total_coins"] or 0) for row in rows)
     result: List[Dict[str, Any]] = []
     for row in rows:
         coins = int(row["total_coins"] or 0)
+        eur_val = round(float(row["eur_net"] or 0.0), 2)
+        s_mins = minutes_by_streamer.get(int(row["id"]), 0)
+        s_hours = s_mins / 60.0 if s_mins > 0 else 0.0
         result.append(
             {
                 "id": int(row["id"]),
@@ -1742,11 +1862,14 @@ def get_streamer_grid_stats(period: str = "all") -> List[Dict[str, Any]]:
                 "current_viewers": int(row["current_viewers"] or 0),
                 "follower_count": int(row["follower_count"] or 0),
                 "total_coins": coins,
-                "eur_net": round(float(row["eur_net"] or 0.0), 2),
+                "eur_net": eur_val,
                 "gift_events_count": int(row["gift_events_count"] or 0),
                 "pct_of_total": round(coins / total_coins * 100.0, 1)
                 if total_coins > 0
                 else 0.0,
+                "stream_minutes": s_mins,
+                "eur_per_hour": round(eur_val / s_hours, 2) if s_hours > 0 else 0.0,
+                "coins_per_hour": round(coins / s_hours) if s_hours > 0 else 0,
             }
         )
     return result

@@ -239,6 +239,43 @@ class TestChartViewKeyboard(unittest.TestCase):
             self.service._parse_chart_args(["geschenke"]),
             ("24h", "eur", None, "gifts", ""),
         )
+        self.assertEqual(
+            self.service._parse_chart_args(["stundenlohn", "7d"]),
+            ("7d", "eur", None, "hourly_rate", ""),
+        )
+
+    def test_hourly_rate_view_loads_and_renders(self):
+        from shared import chart_image as ci
+        from shared import chart_views as cv
+
+        sample = {
+            "totals": {
+                "eur_per_hour": 18.5,
+                "coins_per_hour": 3700,
+                "total_stream_minutes": 180,
+            },
+            "streamers_ranking": [
+                {
+                    "username": "alpha",
+                    "stream_minutes": 120,
+                    "eur_per_hour": 22.0,
+                    "coins_per_hour": 4400,
+                },
+                {
+                    "username": "beta",
+                    "stream_minutes": 60,
+                    "eur_per_hour": 11.5,
+                    "coins_per_hour": 2300,
+                },
+            ],
+        }
+        with patch.object(cv, "_load_analytics", return_value=sample):
+            series = cv.load_chart_view("hourly_rate", "7d", "eur")
+        self.assertEqual(series.view, "hourly_rate")
+        self.assertEqual(series.total, 18.5)
+        self.assertIn("/h", series.total_text)
+        png = ci._render_view_png(series)
+        self.assertTrue(png.startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":
