@@ -195,10 +195,24 @@ class TestCollageCommand(unittest.IsolatedAsyncioTestCase):
         service._send_chart_image.assert_awaited_once()
         update.effective_message.reply_text.assert_not_awaited()
 
-    async def test_command_without_args_shows_help(self):
+    async def test_command_without_args_shows_builder(self):
         service, update, context = self._service()
         update.effective_message.text = "/collage"
         context.args = []
+        await service._cmd_collage(update, context)
+        update.effective_message.reply_text.assert_awaited_once()
+        text = update.effective_message.reply_text.await_args.args[0]
+        markup = update.effective_message.reply_text.await_args.kwargs["reply_markup"]
+        self.assertIn("SCHNELLSTART", text)
+        callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        self.assertTrue(any(cb.startswith("collage_run:") for cb in callbacks))
+        self.assertTrue(any(cb.startswith("collage_cards:") for cb in callbacks))
+        service._send_chart_image.assert_not_awaited()
+
+    async def test_command_help_shows_sql_examples(self):
+        service, update, context = self._service()
+        update.effective_message.text = "/collage help"
+        context.args = ["help"]
         with (
             patch(
                 "telegram_service.list_streamers_for_picker",
@@ -219,6 +233,12 @@ class TestCollageCommand(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn('FROM GROUP "Team Alpha"', text)
         service._send_chart_image.assert_not_awaited()
+
+    def test_chart_keyboard_has_collage_shortcut(self):
+        service = TelegramBotService()
+        markup = service._chart_keyboard("7d", "eur", streamer_id=12, view="timeline")
+        callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        self.assertIn("chart_collage:s12:7d:eur", callbacks)
 
     async def test_command_accepts_sql_mode(self):
         service, update, context = self._service()

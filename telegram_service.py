@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta
 from io import BytesIO
-from typing import Any, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -88,6 +88,7 @@ from shared.chart_collage import (
     CollageRequest,
     CollageTile,
     build_chart_collage,
+    infer_grid,
     parse_collage_args,
 )
 from shared.chart_image import build_chart_image
@@ -478,7 +479,7 @@ class TelegramBotService:
             self._app.add_handler(
                 CallbackQueryHandler(
                     self._on_interactive_callback,
-                    pattern=r"^(overview_period|chart_view|chart_gview|chart_pick|chart_page|chart_stream|chart_group|chart_cancel|radar_tier|whales_min|donor_vip_toggle|donor_refresh|loyalty_days|streamers_list|gifts_refresh|live_refresh|overview_streamer):"
+                    pattern=r"^(overview_period|chart_view|chart_gview|chart_pick|chart_page|chart_stream|chart_group|chart_cancel|chart_collage|collage_cfg|collage_run|collage_cards|collage_pick|collage_page|collage_edit|collage_help|collage_cancel|radar_tier|whales_min|donor_vip_toggle|donor_refresh|loyalty_days|streamers_list|gifts_refresh|live_refresh|overview_streamer):"
                 )
             )
 
@@ -1610,7 +1611,7 @@ class TelegramBotService:
             admin_lines.append("▪ 🔐 <code>/login</code> — Einmal-Code für das Web-Panel")
         if PERM_BOT_COLLAGE_RENDER in perms:
             admin_lines.append(
-                "▪ 🖼️ <code>/collage help</code> — Bilderkollage aus mehreren Chart-Kacheln"
+                "▪ 🖼️ <code>/collage</code> — Bilderkollage-Builder &amp; Presets (<code>/collage help</code> für SQL)"
             )
         if PERM_BOT_STREAMERS_MANAGE in perms:
             admin_lines.append("▪ ➕ <code>/add &lt;username&gt;</code> — Streamer anlegen")
@@ -2282,7 +2283,13 @@ class TelegramBotService:
                     f"chart_pick:{period}:{metric}"
                     + self._chart_view_suffix(norm_view)
                 ),
-            )
+            ),
+            InlineKeyboardButton(
+                "🖼️ KOLLAGE",
+                callback_data=(
+                    f"chart_collage:{self._encode_collage_scope(sid or None, gid)}:{period}:{metric}"
+                ),
+            ),
         ]
         if sid or gid:
             picker_row.append(
@@ -2967,6 +2974,444 @@ class TelegramBotService:
             )
         return resolved
 
+    _COLLAGE_DEFAULT_MASK = 15
+
+    @staticmethod
+    def _encode_collage_scope(
+        streamer_id: Optional[int], group_id: Optional[int]
+    ) -> str:
+        if group_id:
+            return f"g{int(group_id)}"
+        if streamer_id:
+            return f"s{int(streamer_id)}"
+        return "a"
+
+    @staticmethod
+    def _decode_collage_scope(scope_token: str) -> Tuple[Optional[int], Optional[int]]:
+        tok = str(scope_token or "").strip().lower()
+        if tok.startswith("g") and tok[1:].isdigit():
+            val = int(tok[1:])
+            return None, val or None
+        if tok.startswith("s") and tok[1:].isdigit():
+            val = int(tok[1:])
+            return val or None, None
+        return None, None
+
+    @staticmethod
+    def _collage_views_from_mask(mask: int) -> List[str]:
+        views = [view for idx, view in enumerate(CHART_VIEWS) if mask & (1 << idx)]
+        return views or ["timeline"]
+
+    @staticmethod
+    def _collage_mask_from_views(views: Sequence[str]) -> int:
+        mask = 0
+        for idx, view in enumerate(CHART_VIEWS):
+            if view in views:
+                mask |= 1 << idx
+        return mask or 1
+
+    def _collage_result_keyboard(
+        self,
+        scope_token: str,
+        period: str,
+        metric: str,
+        mask: int,
+        *,
+        is_cards: bool = False,
+    ) -> InlineKeyboardMarkup:
+        periods = (
+            ("today", "HEUTE"),
+            ("24h", "24H"),
+            ("7d", "7 TAGE"),
+            ("30d", "30 TAGE"),
+            ("all", "GESAMT"),
+        )
+        if is_cards:
+            period_row = [
+                InlineKeyboardButton(
+                    ("✅ " if p == period else "") + lbl,
+                    callback_data=f"collage_cards:{p}:{metric}:0",
+                )
+                for p, lbl in periods
+            ]
+            action_row = [
+                InlineKeyboardButton(
+                    ("✅ " if metric == "eur" else "") + "€ NETTO",
+                    callback_data=f"collage_cards:{period}:eur:0",
+                ),
+                InlineKeyboardButton(
+                    ("✅ " if metric == "coins" else "") + "🪙 COINS",
+                    callback_data=f"collage_cards:{period}:coins:0",
+                ),
+                InlineKeyboardButton(
+                    "🔄",
+                    callback_data=f"collage_cards:{period}:{metric}:1",
+                ),
+                InlineKeyboardButton(
+                    "🎛️ MENÜ",
+                    callback_data=f"collage_edit:a:{period}:{metric}:{self._COLLAGE_DEFAULT_MASK}",
+                ),
+            ]
+            return InlineKeyboardMarkup([period_row, action_row])
+
+        period_row = [
+            InlineKeyboardButton(
+                ("✅ " if p == period else "") + lbl,
+                callback_data=f"collage_run:{scope_token}:{p}:{metric}:{mask}:0",
+            )
+            for p, lbl in periods
+        ]
+        action_row = [
+            InlineKeyboardButton(
+                ("✅ " if metric == "eur" else "") + "€ NETTO",
+                callback_data=f"collage_run:{scope_token}:{period}:eur:{mask}:0",
+            ),
+            InlineKeyboardButton(
+                ("✅ " if metric == "coins" else "") + "🪙 COINS",
+                callback_data=f"collage_run:{scope_token}:{period}:coins:{mask}:0",
+            ),
+            InlineKeyboardButton(
+                "🔄",
+                callback_data=f"collage_run:{scope_token}:{period}:{metric}:{mask}:1",
+            ),
+            InlineKeyboardButton(
+                "🎛️ ANPASSEN",
+                callback_data=f"collage_edit:{scope_token}:{period}:{metric}:{mask}",
+            ),
+        ]
+        return InlineKeyboardMarkup([period_row, action_row])
+
+    def _resolve_scope_display(self, scope_token: str) -> str:
+        streamer_id, group_id = self._decode_collage_scope(scope_token)
+        if group_id:
+            group = get_streamer_group(group_id)
+            if group:
+                return f"GRUPPE {group.get('name') or group_id}"
+        elif streamer_id:
+            row = get_streamer_by_id_or_username(streamer_id)
+            if row:
+                return f"@{row.get('username') or streamer_id}"
+        return "ALLE STREAMER"
+
+    def _format_collage_builder(
+        self,
+        scope_token: str = "a",
+        period: str = "24h",
+        metric: str = "eur",
+        mask: int = _COLLAGE_DEFAULT_MASK,
+    ) -> Tuple[str, InlineKeyboardMarkup]:
+        views = self._collage_views_from_mask(mask)
+        norm_mask = self._collage_mask_from_views(views)
+        cols, rows = infer_grid(len(views))
+        scope_label = self._resolve_scope_display(scope_token)
+        period_label = {
+            "today": "HEUTE",
+            "24h": "24 H",
+            "7d": "7 TAGE",
+            "30d": "30 TAGE",
+            "all": "GESAMT",
+        }.get(period, period.upper())
+        metric_label = "NETTO (EUR)" if metric == "eur" else "COINS"
+        view_names = ", ".join(CHART_VIEW_LABELS.get(v, v.upper()) for v in views)
+
+        text = "\n".join(
+            [
+                bf.header(2, "🖼️ BILDERKOLLAGE"),
+                "<b>SCHNELLSTART &amp; KONFIGURATOR</b>",
+                bf.kv_table(
+                    [
+                        ("SCOPE", scope_label),
+                        ("ZEITRAUM", period_label),
+                        ("METRIK", metric_label),
+                        ("ANSICHTEN", f"{len(views)} ({view_names})"),
+                        ("RASTER", f"{cols}×{rows}"),
+                    ]
+                ),
+                "<i>Wähle ein Preset für 1-Tap-Erstellung oder passe Scope, Zeitraum und Ansichten an.</i>",
+            ]
+        )
+
+        presets_row = [
+            InlineKeyboardButton(
+                "📊 2×2 STANDARD",
+                callback_data=f"collage_run:{scope_token}:{period}:{metric}:15:0",
+            ),
+            InlineKeyboardButton(
+                "🏆 5er-KOMPLETT",
+                callback_data=f"collage_run:{scope_token}:{period}:{metric}:31:0",
+            ),
+            InlineKeyboardButton(
+                "🃏 STREAMER-GRID",
+                callback_data=f"collage_cards:{period}:{metric}:0",
+            ),
+        ]
+        period_row = [
+            InlineKeyboardButton(
+                ("✅ " if p == period else "") + lbl,
+                callback_data=f"collage_cfg:{scope_token}:{p}:{metric}:{norm_mask}",
+            )
+            for p, lbl in (
+                ("today", "HEUTE"),
+                ("24h", "24H"),
+                ("7d", "7 TAGE"),
+                ("30d", "30 TAGE"),
+                ("all", "GESAMT"),
+            )
+        ]
+        scope_row = [
+            InlineKeyboardButton(
+                ("✅ " if metric == "eur" else "") + "€ NETTO",
+                callback_data=f"collage_cfg:{scope_token}:{period}:eur:{norm_mask}",
+            ),
+            InlineKeyboardButton(
+                ("✅ " if metric == "coins" else "") + "🪙 COINS",
+                callback_data=f"collage_cfg:{scope_token}:{period}:coins:{norm_mask}",
+            ),
+            InlineKeyboardButton(
+                "📺 SCOPE",
+                callback_data=f"collage_pick:0:{period}:{metric}:{norm_mask}",
+            ),
+        ]
+        if scope_token != "a":
+            scope_row.append(
+                InlineKeyboardButton(
+                    "🌐 ALLE",
+                    callback_data=f"collage_cfg:a:{period}:{metric}:{norm_mask}",
+                )
+            )
+
+        view_buttons = [
+            InlineKeyboardButton(
+                ("✅ " if (norm_mask & (1 << idx)) else "⬜ ") + CHART_VIEW_LABELS[view],
+                callback_data=f"collage_cfg:{scope_token}:{period}:{metric}:{norm_mask ^ (1 << idx) or (1 << idx)}",
+            )
+            for idx, view in enumerate(CHART_VIEWS)
+        ]
+        action_row = [
+            InlineKeyboardButton(
+                f"🖼️ ERSTELLEN ({cols}×{rows})",
+                callback_data=f"collage_run:{scope_token}:{period}:{metric}:{norm_mask}:0",
+            ),
+            InlineKeyboardButton("📖 SQL-HILFE", callback_data="collage_help:0"),
+            InlineKeyboardButton("✖️", callback_data="collage_cancel:0"),
+        ]
+        buttons = [
+            presets_row,
+            period_row,
+            scope_row,
+            view_buttons[:3],
+            view_buttons[3:],
+            action_row,
+        ]
+        return text, InlineKeyboardMarkup(buttons)
+
+    def _format_collage_picker(
+        self,
+        page: int,
+        period: str,
+        metric: str,
+        mask: int,
+    ) -> Tuple[str, InlineKeyboardMarkup]:
+        streamers = list_streamers_for_picker()
+        groups = [g for g in list_streamer_groups() if g.get("member_count")]
+        entries: List[Tuple[str, Dict[str, Any]]] = [
+            ("group", g) for g in groups
+        ] + [("streamer", s) for s in streamers]
+        page_size = 8
+        total_pages = max(1, (len(entries) + page_size - 1) // page_size)
+        page = max(0, min(int(page), total_pages - 1))
+        visible = entries[page * page_size : (page + 1) * page_size]
+
+        text = "\n".join(
+            [
+                bf.header(3, "📺 SCOPE WÄHLEN"),
+                "<b>KOLLAGE NACH STREAMER ODER GRUPPE</b>",
+                bf.kv_table(
+                    [
+                        ("GRUPPEN", str(len(groups))),
+                        ("STREAMER", str(len(streamers))),
+                        ("SEITE", f"{page + 1}/{total_pages}"),
+                    ]
+                ),
+            ]
+        )
+        buttons: List[List[InlineKeyboardButton]] = []
+        row: List[InlineKeyboardButton] = []
+        for kind, item in visible:
+            if kind == "group":
+                gid = int(item.get("id") or 0)
+                name = str(item.get("name") or "").strip()
+                label = f"👥 {name} ({int(item.get('member_count') or 0)})"
+                if len(label) > 30:
+                    label = label[:29] + "…"
+                cb = f"collage_cfg:g{gid}:{period}:{metric}:{mask}"
+            else:
+                sid = int(item.get("id") or 0)
+                username = str(item.get("username") or "").strip()
+                label = ("🟢 " if item.get("is_live") else "") + f"@{username}"
+                if len(label) > 30:
+                    label = label[:29] + "…"
+                cb = f"collage_cfg:s{sid}:{period}:{metric}:{mask}"
+            row.append(InlineKeyboardButton(label, callback_data=cb))
+            if len(row) == 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(
+                InlineKeyboardButton(
+                    "◀️",
+                    callback_data=f"collage_page:{page - 1}:{period}:{metric}:{mask}",
+                )
+            )
+        if page < total_pages - 1:
+            nav.append(
+                InlineKeyboardButton(
+                    "▶️",
+                    callback_data=f"collage_page:{page + 1}:{period}:{metric}:{mask}",
+                )
+            )
+        if nav:
+            buttons.append(nav)
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    "🌐 ALLE STREAMER",
+                    callback_data=f"collage_cfg:a:{period}:{metric}:{mask}",
+                ),
+                InlineKeyboardButton("✖️ ABBRECHEN", callback_data="collage_cancel:0"),
+            ]
+        )
+        return text, InlineKeyboardMarkup(buttons)
+
+    async def _render_collage_from_state(
+        self,
+        context: ContextTypes.DEFAULT_TYPE,
+        chat_id: int,
+        user_id: int,
+        scope_token: str,
+        period: str,
+        metric: str,
+        mask: int,
+        *,
+        is_cards: bool = False,
+        force_refresh: bool = False,
+        edit_message_id: Optional[int] = None,
+        delete_message_id: Optional[int] = None,
+        reply_target: Any = None,
+    ) -> None:
+        now = time.monotonic()
+        cooldown = int(config.telegram_collage_cooldown_seconds or 0)
+        last_run = self._collage_last_run.get(user_id, 0.0)
+        if cooldown and (now - last_run) < cooldown:
+            remaining = cooldown - (now - last_run)
+            if reply_target:
+                await reply_target.answer(
+                    f"Bitte {remaining:.1f} s warten.", show_alert=True
+                )
+            return
+
+        if self._collage_lock is None:
+            self._collage_lock = asyncio.Lock()
+        if self._collage_lock.locked():
+            if reply_target:
+                await reply_target.answer(
+                    "Eine Kollage wird bereits gerendert.", show_alert=True
+                )
+            return
+
+        async with self._collage_lock:
+            self._collage_last_run[user_id] = time.monotonic()
+            try:
+                await context.bot.send_chat_action(
+                    chat_id=chat_id, action="upload_photo"
+                )
+            except Exception:
+                pass
+
+            try:
+                if is_cards:
+                    image = await asyncio.to_thread(
+                        build_streamer_grid,
+                        period,
+                        metric,
+                        "",
+                        force_refresh,
+                    )
+                    keyboard = self._collage_result_keyboard(
+                        "a", period, metric, self._COLLAGE_DEFAULT_MASK, is_cards=True
+                    )
+                else:
+                    streamer_id, group_id = self._decode_collage_scope(scope_token)
+                    streamer_name = ""
+                    group_name = ""
+                    if group_id:
+                        grp = await asyncio.to_thread(get_streamer_group, group_id)
+                        if not grp:
+                            raise CollageError("Gruppe nicht gefunden.")
+                        group_name = str(grp.get("name") or "")
+                    elif streamer_id:
+                        s_row = await asyncio.to_thread(
+                            get_streamer_by_id_or_username, streamer_id
+                        )
+                        if not s_row:
+                            raise CollageError("Streamer nicht gefunden.")
+                        streamer_name = str(s_row.get("username") or "")
+
+                    views = self._collage_views_from_mask(mask)
+                    tiles = [
+                        CollageTile(
+                            view=v,
+                            period=period,
+                            metric=metric,
+                            streamer_id=streamer_id,
+                            streamer_name=streamer_name,
+                            group_id=group_id,
+                            group_name=group_name,
+                        )
+                        for v in views
+                    ]
+                    cols, rows = infer_grid(len(tiles))
+                    image = await asyncio.to_thread(
+                        build_chart_collage,
+                        tiles,
+                        rows,
+                        cols,
+                        "",
+                        force_refresh,
+                    )
+                    keyboard = self._collage_result_keyboard(
+                        scope_token, period, metric, mask, is_cards=False
+                    )
+
+                if edit_message_id:
+                    await self._replace_chart_image(
+                        context.bot, chat_id, edit_message_id, image, keyboard
+                    )
+                else:
+                    await self._send_chart_image(
+                        context.bot, chat_id, image, keyboard
+                    )
+                if delete_message_id:
+                    try:
+                        await context.bot.delete_message(
+                            chat_id=chat_id, message_id=delete_message_id
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                self._log("ERROR", f"Interaktive Kollage fehlgeschlagen: {exc}")
+                if reply_target:
+                    try:
+                        await reply_target.answer(
+                            f"Kollage fehlgeschlagen: {exc}", show_alert=True
+                        )
+                    except Exception:
+                        pass
+
     async def _cmd_collage(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_chat:
             return
@@ -2974,7 +3419,24 @@ class TelegramBotService:
             return
 
         args = self._raw_command_args(update, context)
-        if not args or str(args[0]).lower() in ("help", "hilfe", "?", "h"):
+        if not args or str(args[0]).lower() in ("menu", "builder", "neu"):
+            if not config.telegram_widget_charts:
+                await update.effective_message.reply_text(
+                    "<b>CHARTS DEAKTIVIERT</b>\n"
+                    "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Kollagen zu nutzen.",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            text, markup = await asyncio.to_thread(self._format_collage_builder)
+            await update.effective_message.reply_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            return
+
+        if str(args[0]).lower() in ("help", "hilfe", "?", "h"):
             streamers: List[Dict[str, Any]] = []
             groups: List[Dict[str, Any]] = []
             try:
@@ -3066,6 +3528,7 @@ class TelegramBotService:
                     for tile in request.tiles
                     if tile.view == STREAMER_CARDS_VIEW
                 ]
+                result_keyboard: Optional[InlineKeyboardMarkup] = None
                 if card_tiles:
                     if len(request.tiles) != 1:
                         raise CollageError(
@@ -3085,6 +3548,13 @@ class TelegramBotService:
                         request.force_refresh,
                     )
                     rendered_label = f"Streamer-Grid mit {image.count} Karten"
+                    result_keyboard = self._collage_result_keyboard(
+                        "a",
+                        card_tile.period,
+                        card_tile.metric,
+                        self._COLLAGE_DEFAULT_MASK,
+                        is_cards=True,
+                    )
                 else:
                     tiles = await self._resolve_collage_tiles(request)
                     image = await asyncio.to_thread(
@@ -3099,6 +3569,20 @@ class TelegramBotService:
                         f"Bilderkollage {request.cols}x{request.rows} "
                         f"mit {len(tiles)} Kacheln"
                     )
+                    scopes = {
+                        (t.streamer_id, t.group_id) for t in tiles
+                    }
+                    periods = {t.period for t in tiles}
+                    metrics = {t.metric for t in tiles}
+                    if len(scopes) == 1 and len(periods) == 1 and len(metrics) == 1:
+                        sid, gid = next(iter(scopes))
+                        result_keyboard = self._collage_result_keyboard(
+                            self._encode_collage_scope(sid, gid),
+                            next(iter(periods)),
+                            next(iter(metrics)),
+                            self._collage_mask_from_views([t.view for t in tiles]),
+                            is_cards=False,
+                        )
                 elapsed = time.perf_counter() - started_at
                 self._log(
                     "DEBUG",
@@ -3109,6 +3593,7 @@ class TelegramBotService:
                     context.bot,
                     int(update.effective_chat.id),
                     image,
+                    result_keyboard,
                 )
             except CollageError as exc:
                 await update.effective_message.reply_text(
@@ -3800,6 +4285,19 @@ class TelegramBotService:
         markup = None
 
         if action in (
+            "chart_collage",
+            "collage_cfg",
+            "collage_run",
+            "collage_cards",
+            "collage_pick",
+            "collage_page",
+            "collage_edit",
+            "collage_help",
+            "collage_cancel",
+        ) and PERM_BOT_COLLAGE_RENDER not in access_perms:
+            await _deny_permission(PERM_BOT_COLLAGE_RENDER)
+            return
+        if action in (
             "overview_period",
             "overview_streamer",
             "chart_view",
@@ -3811,6 +4309,19 @@ class TelegramBotService:
             "chart_cancel",
         ) and PERM_BOT_ANALYTICS_VIEW not in access_perms:
             await _deny_permission(PERM_BOT_ANALYTICS_VIEW)
+            return
+        if action in (
+            "chart_collage",
+            "collage_cfg",
+            "collage_run",
+            "collage_cards",
+            "collage_pick",
+            "collage_page",
+            "collage_edit",
+            "collage_help",
+            "collage_cancel",
+        ) and PERM_BOT_COLLAGE_RENDER not in access_perms:
+            await _deny_permission(PERM_BOT_COLLAGE_RENDER)
             return
         if action in ("radar_tier", "whales_min", "donor_refresh", "loyalty_days") and PERM_BOT_RADAR_VIEW not in access_perms:
             await _deny_permission(PERM_BOT_RADAR_VIEW)
@@ -3983,6 +4494,167 @@ class TelegramBotService:
                     )
                 except Exception as exc:
                     self._log("DEBUG", f"Streamer-Picker konnte nicht geschlossen werden: {exc}")
+            return
+        elif action == "chart_collage":
+            if not config.telegram_widget_charts or not query.message:
+                return
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            parts = (val or "").split(":")
+            scope_tok = parts[0] if parts and parts[0] else "a"
+            period = parts[1] if len(parts) > 1 and parts[1] else "24h"
+            metric = parts[2] if len(parts) > 2 and parts[2] else "eur"
+            await self._render_collage_from_state(
+                context,
+                int(query.message.chat_id),
+                int(tg_user.id),
+                scope_tok,
+                period,
+                metric,
+                self._COLLAGE_DEFAULT_MASK,
+                reply_target=query,
+            )
+            return
+        elif action == "collage_cfg":
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            parts = (val or "").split(":")
+            scope_tok = parts[0] if parts and parts[0] else "a"
+            period = parts[1] if len(parts) > 1 and parts[1] else "24h"
+            metric = parts[2] if len(parts) > 2 and parts[2] else "eur"
+            mask = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else self._COLLAGE_DEFAULT_MASK
+            text, markup = await asyncio.to_thread(
+                self._format_collage_builder, scope_tok, period, metric, mask
+            )
+        elif action == "collage_edit":
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            if not query.message:
+                return
+            parts = (val or "").split(":")
+            scope_tok = parts[0] if parts and parts[0] else "a"
+            period = parts[1] if len(parts) > 1 and parts[1] else "24h"
+            metric = parts[2] if len(parts) > 2 and parts[2] else "eur"
+            mask = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else self._COLLAGE_DEFAULT_MASK
+            b_text, b_markup = await asyncio.to_thread(
+                self._format_collage_builder, scope_tok, period, metric, mask
+            )
+            await context.bot.send_message(
+                chat_id=int(query.message.chat_id),
+                text=b_text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=b_markup,
+                disable_web_page_preview=True,
+            )
+            return
+        elif action == "collage_run":
+            if not config.telegram_widget_charts or not query.message:
+                return
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            parts = (val or "").split(":")
+            scope_tok = parts[0] if parts and parts[0] else "a"
+            period = parts[1] if len(parts) > 1 and parts[1] else "24h"
+            metric = parts[2] if len(parts) > 2 and parts[2] else "eur"
+            mask = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else self._COLLAGE_DEFAULT_MASK
+            force_refresh = len(parts) > 4 and parts[4] == "1"
+            is_photo = bool(getattr(query.message, "photo", None))
+            await self._render_collage_from_state(
+                context,
+                int(query.message.chat_id),
+                int(tg_user.id),
+                scope_tok,
+                period,
+                metric,
+                mask,
+                force_refresh=force_refresh,
+                edit_message_id=int(query.message.message_id) if is_photo else None,
+                delete_message_id=None if is_photo else int(query.message.message_id),
+                reply_target=query,
+            )
+            return
+        elif action == "collage_cards":
+            if not config.telegram_widget_charts or not query.message:
+                return
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            parts = (val or "").split(":")
+            period = parts[0] if parts and parts[0] else "all"
+            metric = parts[1] if len(parts) > 1 and parts[1] else "eur"
+            force_refresh = len(parts) > 2 and parts[2] == "1"
+            is_photo = bool(getattr(query.message, "photo", None))
+            await self._render_collage_from_state(
+                context,
+                int(query.message.chat_id),
+                int(tg_user.id),
+                "a",
+                period,
+                metric,
+                self._COLLAGE_DEFAULT_MASK,
+                is_cards=True,
+                force_refresh=force_refresh,
+                edit_message_id=int(query.message.message_id) if is_photo else None,
+                delete_message_id=None if is_photo else int(query.message.message_id),
+                reply_target=query,
+            )
+            return
+        elif action in ("collage_pick", "collage_page"):
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            parts = (val or "").split(":")
+            page = int(parts[0]) if parts and parts[0].isdigit() else 0
+            period = parts[1] if len(parts) > 1 and parts[1] else "24h"
+            metric = parts[2] if len(parts) > 2 and parts[2] else "eur"
+            mask = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else self._COLLAGE_DEFAULT_MASK
+            text, markup = await asyncio.to_thread(
+                self._format_collage_picker, page, period, metric, mask
+            )
+        elif action == "collage_help":
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            streamers, groups = await asyncio.gather(
+                asyncio.to_thread(list_streamers_for_picker),
+                asyncio.to_thread(list_streamer_groups),
+            )
+            text = self._collage_help_text(streamers, groups)
+            markup = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "🎛️ ZURÜCK ZUM BUILDER",
+                            callback_data=f"collage_cfg:a:24h:eur:{self._COLLAGE_DEFAULT_MASK}",
+                        ),
+                        InlineKeyboardButton("✖️", callback_data="collage_cancel:0"),
+                    ]
+                ]
+            )
+        elif action == "collage_cancel":
+            try:
+                await query.answer()
+            except Exception:
+                pass
+            if query.message:
+                try:
+                    await context.bot.delete_message(
+                        chat_id=int(query.message.chat_id),
+                        message_id=int(query.message.message_id),
+                    )
+                except Exception:
+                    pass
             return
         elif action == "radar_tier":
             await query.answer()

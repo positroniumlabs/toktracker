@@ -18,6 +18,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
 from typing import Any, Optional, Tuple
@@ -122,6 +123,45 @@ def _font(mono: bool, size: int, weight: int):
         raise ChartImageError(f"Font konnte nicht geladen werden: {path}") from exc
 
 
+def _compact_metric(value: float, metric: str) -> str:
+    """Kompakte Wert-Formatierung für Achsen- und Kachel-Labels."""
+    val = max(0.0, float(value or 0.0))
+    if metric == "coins":
+        if val >= 1_000_000:
+            return f"{val / 1_000_000:.1f}M"
+        if val >= 1_000:
+            return f"{val / 1_000:.1f}K"
+        return str(int(round(val)))
+    if val >= 10_000:
+        return f"€{val / 1_000:.1f}K"
+    if val >= 100:
+        return f"€{val:.0f}"
+    if val > 0:
+        return f"€{val:.2f}".replace(".", ",")
+    return "€0"
+
+
+def _stamp_text() -> str:
+    return datetime.now().strftime("STAND %H:%M")
+
+
+def _draw_dashed_hline(
+    draw: Any,
+    x0: float,
+    x1: float,
+    y: float,
+    color: Tuple[int, int, int],
+    width: int,
+    dash: int = 8,
+    gap: int = 6,
+) -> None:
+    x = x0
+    while x < x1:
+        end = min(x1, x + dash)
+        draw.line([(x, y), (end, y)], fill=color, width=width)
+        x += dash + gap
+
+
 def _render_png(series: ChartSeries) -> bytes:
     try:
         from PIL import Image, ImageDraw
@@ -137,15 +177,23 @@ def _render_png(series: ChartSeries) -> bytes:
     total_text = series.total_text
     peak_text = series.peak_text
     count = len(series.values)
+    active = sum(1 for v in series.values if float(v) > 0)
+    avg_val = (sum(float(v) for v in series.values) / count) if count else 0.0
+    avg_text = (
+        f"€ {format_eur(avg_val)}"
+        if series.metric == "eur"
+        else f"{format_coins(avg_val)} Coins"
+    )
 
     font_title = _font(False, 34, 500)
-    font_big = _font(False, 88, 700)
-    font_muted = _font(False, 26, 500)
-    font_axis = _font(False, 28, 500)
-    font_brand = _font(True, 30, 700)
+    font_big = _font(False, 84, 700)
+    font_muted = _font(False, 24, 500)
+    font_axis = _font(False, 24, 500)
+    font_brand = _font(True, 28, 700)
+    font_stamp = _font(True, 22, 500)
 
     pad_x = 32 * scale
-    # Grüner Brand-Stripe am linken Rand + Wortmarke.
+    # Grüner Brand-Stripe am linken Rand + Wortmarke + Zeitstempel.
     draw.rectangle((0, 0, 4 * scale, height), fill=_ACCENT)
     draw.text(
         (pad_x, 14 * scale),
@@ -153,30 +201,79 @@ def _render_png(series: ChartSeries) -> bytes:
         font=font_brand,
         fill=_ACCENT,
     )
+    draw.text(
+        (width - pad_x, 16 * scale),
+        _stamp_text(),
+        font=font_stamp,
+        fill=_MUTED,
+        anchor="ra",
+    )
     draw.text((pad_x, 46 * scale), title, font=font_title, fill=_MUTED)
     draw.text((pad_x, 68 * scale), total_text, font=font_big, fill=_TEXT)
-    info = f"PEAK {peak_text} · {count} PUNKTE" if count else "Keine Daten im Zeitraum."
+    info = (
+        f"PEAK {peak_text} · Ø {avg_text} · {active}/{count} AKTIV"
+        if count
+        else "Keine Daten im Zeitraum."
+    )
     draw.text((pad_x, 126 * scale), info, font=font_muted, fill=_MUTED)
 
-    x0, x1 = 64 * scale, width - 32 * scale
-    y0, y1 = 166 * scale, 350 * scale
+    x0, x1 = 96 * scale, width - 32 * scale
+    y0, y1 = 168 * scale, 350 * scale
 
+    peak = series.peak or 0.0
     for step in range(3):
         y = y0 + (y1 - y0) * step / 2
         draw.line([(x0, y), (x1, y)], fill=_GRID, width=scale)
+        if peak > 0:
+            tick_val = peak * (1.0 - step / 2.0)
+            draw.text(
+                (x0 - 10 * scale, y),
+                _compact_metric(tick_val, series.metric),
+                font=font_axis,
+                fill=_MUTED,
+                anchor="rm",
+            )
 
     if count:
-        peak = series.peak or 1.0
+        scale_peak = peak or 1.0
+        if count > 1 and avg_val > 0 and peak > 0:
+            py_avg = y1 - (avg_val / scale_peak) * (y1 - y0)
+            _draw_dashed_hline(
+                draw, x0, x1, py_avg, _GOLD, max(1, scale), dash=8 * scale, gap=6 * scale
+            )
+            draw.text(
+                (x0 - 10 * scale, py_avg),
+                "Ø",
+                font=font_stamp,
+                fill=_GOLD,
+                anchor="rm",
+            )
+
         points = []
         for index, value in enumerate(series.values):
             px = x0 if count == 1 else x0 + (x1 - x0) * index / (count - 1)
-            py = y1 - (float(value) / peak) * (y1 - y0)
+            py = y1 - (float(value) / scale_peak) * (y1 - y0)
             points.append((px, py))
 
         if count > 1:
             draw.polygon(points + [(x1, y1), (x0, y1)], fill=_AREA)
-        if count > 1:
             draw.line(points, fill=_ACCENT, width=3 * scale, joint="curve")
+
+        # Peak-Punkt hervorheben
+        if peak > 0:
+            peak_idx = max(range(count), key=lambda i: float(series.values[i]))
+            px_p, py_p = points[peak_idx]
+            dot_p = 4 * scale
+            draw.ellipse(
+                [px_p - dot_p, py_p - dot_p, px_p + dot_p, py_p + dot_p],
+                fill=_GOLD,
+            )
+            peak_badge = _compact_metric(peak, series.metric)
+            badge_w = draw.textlength(peak_badge, font=font_stamp)
+            bx = max(x0, min(x1 - badge_w, px_p - badge_w / 2))
+            by = max(y0 - 2 * scale, py_p - 24 * scale)
+            draw.text((bx, by), peak_badge, font=font_stamp, fill=_GOLD)
+
         dot_r = 4 * scale
         cx, cy = points[-1]
         draw.ellipse(
@@ -211,7 +308,7 @@ def _render_png(series: ChartSeries) -> bytes:
                 tx = px - text_width / 2
             if tx < last_right + 8 * scale:
                 continue
-            draw.text((tx, 368 * scale), label, font=font_axis, fill=_MUTED)
+            draw.text((tx, 366 * scale), label, font=font_axis, fill=_MUTED)
             last_right = tx + text_width
 
     resample = getattr(Image, "Resampling", Image).LANCZOS
@@ -234,17 +331,37 @@ def _draw_view_header(
     """Zeichnet Brand-Stripe, Titel, Summe und Infozeile der Zusatz-Charts."""
     brand_font, title_font, big_font, muted_font, _ = fonts
     scale = _SUPERSAMPLE
+    width = IMAGE_WIDTH * scale
     height = IMAGE_HEIGHT * scale
     pad_x = 32 * scale
+    stamp_font = _font(True, 22, 500)
     draw.rectangle((0, 0, 4 * scale, height), fill=_ACCENT)
     draw.text((pad_x, 14 * scale), "// TT-INTELLIGENCE", font=brand_font, fill=_ACCENT)
+    draw.text(
+        (width - pad_x, 16 * scale),
+        _stamp_text(),
+        font=stamp_font,
+        fill=_MUTED,
+        anchor="ra",
+    )
     draw.text((pad_x, 46 * scale), series.title_text, font=title_font, fill=_MUTED)
     draw.text((pad_x, 68 * scale), series.total_text, font=big_font, fill=_TEXT)
-    info = (
-        f"{series.subtitle} · PEAK {series.peak_text}"
-        if series.values and series.subtitle
-        else (f"PEAK {series.peak_text}" if series.values else "Keine Daten im Zeitraum.")
-    )
+    if series.values:
+        avg_val = sum(float(v) for v in series.values) / len(series.values)
+        avg_text = (
+            f"€ {format_eur(avg_val)}"
+            if series.metric == "eur"
+            else f"{format_coins(avg_val)} Coins"
+        )
+        if series.view == "timeofday" and 0 <= series.highlight < len(series.labels):
+            peak_lbl = series.labels[series.highlight]
+            info = f"PEAK {peak_lbl} ({series.peak_text}) · Ø {avg_text}/H"
+        elif series.subtitle:
+            info = f"{series.subtitle} · PEAK {series.peak_text} · Ø {avg_text}"
+        else:
+            info = f"PEAK {series.peak_text} · Ø {avg_text}"
+    else:
+        info = "Keine Daten im Zeitraum."
     draw.text((pad_x, 126 * scale), info, font=muted_font, fill=_MUTED)
 
 
@@ -256,12 +373,13 @@ def _render_hbar_png(series: ChartViewSeries) -> bytes:
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
 
-    font_brand = _font(True, 30, 700)
+    font_brand = _font(True, 28, 700)
     font_title = _font(False, 34, 500)
-    font_big = _font(False, 88, 700)
-    font_muted = _font(False, 26, 500)
-    font_axis = _font(False, 28, 500)
-    font_value = _font(True, 24, 500)
+    font_big = _font(False, 84, 700)
+    font_muted = _font(False, 24, 500)
+    font_axis = _font(False, 24, 500)
+    font_rank = _font(True, 20, 700)
+    font_value = _font(True, 22, 500)
 
     _draw_view_header(
         draw, series, (font_brand, font_title, font_big, font_muted, font_axis)
@@ -274,21 +392,30 @@ def _render_hbar_png(series: ChartViewSeries) -> bytes:
         image.save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
 
-    x0 = 212 * scale
+    x0 = 248 * scale
     x1 = width - 32 * scale
-    y0, y1 = 170 * scale, 352 * scale
+    y0, y1 = 170 * scale, 356 * scale
     row_h = (y1 - y0) / len(series.values)
     bar_h = min(row_h * 0.5, 18 * scale)
-    value_reserve = 190 * scale
+    value_reserve = 260 * scale
     bar_max = max(x1 - x0 - value_reserve, 20 * scale)
     peak = series.peak or 1.0
+    total_val = series.total if series.total > 0 else sum(series.values)
     color = _PRIMARY if series.view == "streamers" else _SECONDARY
 
     for index, label in enumerate(series.labels):
         cy = y0 + row_h * (index + 0.5)
+        rank_color = _GOLD if index < 3 else _MUTED
+        draw.text(
+            (32 * scale, cy),
+            f"#{index + 1}",
+            font=font_rank,
+            fill=rank_color,
+            anchor="lm",
+        )
         draw.text(
             (x0 - 12 * scale, cy),
-            _shorten_text(label, 22),
+            _shorten_text(label, 16),
             font=font_axis,
             fill=_MUTED,
             anchor="rm",
@@ -299,12 +426,19 @@ def _render_hbar_png(series: ChartViewSeries) -> bytes:
             (x0, cy - bar_h / 2, x0 + bar_w, cy + bar_h / 2),
             fill=color,
         )
+        pct = (value / total_val * 100.0) if total_val > 0 else 0.0
         value_text = (
             f"€ {format_eur(value)}" if series.metric == "eur" else format_coins(value)
         )
+        sec_text = ""
+        if index < len(series.secondary) and float(series.secondary[index] or 0.0) > 0:
+            sec_val = float(series.secondary[index])
+            sec_metric = "coins" if series.metric == "eur" else "eur"
+            sec_text = f" · {_compact_metric(sec_val, sec_metric)}"
+        full_val = f"{value_text} ({pct:.0f}%){sec_text}"
         draw.text(
             (x1, cy),
-            value_text,
+            full_val,
             font=font_value,
             fill=_TEXT,
             anchor="rm",
@@ -325,35 +459,60 @@ def _render_vbar_png(series: ChartViewSeries) -> bytes:
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
 
-    font_brand = _font(True, 30, 700)
+    font_brand = _font(True, 28, 700)
     font_title = _font(False, 34, 500)
-    font_big = _font(False, 88, 700)
-    font_muted = _font(False, 26, 500)
-    font_axis = _font(False, 24, 500)
+    font_big = _font(False, 84, 700)
+    font_muted = _font(False, 24, 500)
+    font_axis = _font(False, 22, 500)
+    font_stamp = _font(True, 20, 500)
 
     _draw_view_header(
         draw, series, (font_brand, font_title, font_big, font_muted, font_axis)
     )
 
-    x0, x1 = 64 * scale, width - 32 * scale
-    y0, y1 = 170 * scale, 348 * scale
+    x0, x1 = 96 * scale, width - 32 * scale
+    y0, y1 = 172 * scale, 348 * scale
+    peak = series.peak or 0.0
     for step in range(3):
         y = y0 + (y1 - y0) * step / 2
         draw.line([(x0, y), (x1, y)], fill=_GRID, width=scale)
+        if peak > 0:
+            tick_val = peak * (1.0 - step / 2.0)
+            draw.text(
+                (x0 - 10 * scale, y),
+                _compact_metric(tick_val, series.metric),
+                font=font_axis,
+                fill=_MUTED,
+                anchor="rm",
+            )
 
     count = len(series.values)
     if count:
-        peak = series.peak or 1.0
+        scale_peak = peak or 1.0
+        avg_val = sum(float(v) for v in series.values) / count
+        if avg_val > 0 and peak > 0:
+            py_avg = y1 - (avg_val / scale_peak) * (y1 - y0)
+            _draw_dashed_hline(
+                draw, x0, x1, py_avg, _GOLD, max(1, scale), dash=8 * scale, gap=6 * scale
+            )
+
         slot = (x1 - x0) / count
         bar_w = slot * 0.62
         for index, value in enumerate(series.values):
-            bar_h = (float(value) / peak) * (y1 - y0)
+            bar_h = (float(value) / scale_peak) * (y1 - y0)
             bx = x0 + slot * index + (slot - bar_w) / 2
-            color = _GOLD if index == series.highlight else _PURPLE
+            is_hi = index == series.highlight
+            color = _GOLD if is_hi else _PURPLE
             draw.rectangle(
                 (bx, y1 - bar_h, bx + bar_w, y1),
                 fill=color,
             )
+            if is_hi and float(value) > 0:
+                hi_label = _compact_metric(float(value), series.metric)
+                hi_w = draw.textlength(hi_label, font=font_stamp)
+                hx = max(x0, min(x1 - hi_w, bx + bar_w / 2 - hi_w / 2))
+                hy = max(y0 - 2 * scale, y1 - bar_h - 22 * scale)
+                draw.text((hx, hy), hi_label, font=font_stamp, fill=_GOLD)
 
         last_right = -1e9
         step = max(1, count // 8)
@@ -384,20 +543,22 @@ def _render_donut_png(series: ChartViewSeries) -> bytes:
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
 
-    font_brand = _font(True, 30, 700)
+    font_brand = _font(True, 28, 700)
     font_title = _font(False, 34, 500)
-    font_big = _font(False, 88, 700)
-    font_muted = _font(False, 26, 500)
-    font_legend = _font(False, 24, 500)
-    font_pct = _font(True, 22, 500)
+    font_big = _font(False, 84, 700)
+    font_muted = _font(False, 24, 500)
+    font_legend = _font(False, 22, 500)
+    font_pct = _font(True, 20, 500)
+    font_center = _font(True, 24, 700)
+    font_center_sub = _font(True, 16, 500)
 
     _draw_view_header(
         draw, series, (font_brand, font_title, font_big, font_muted, font_legend)
     )
 
     total = sum(series.values)
-    cx, cy = 238 * scale, 262 * scale
-    radius = 82 * scale
+    cx, cy = 200 * scale, 266 * scale
+    radius = 86 * scale
     bbox = (cx - radius, cy - radius, cx + radius, cy + radius)
 
     if total > 0:
@@ -409,9 +570,12 @@ def _render_donut_png(series: ChartViewSeries) -> bytes:
             start += extent
         inner = int(radius * 0.58)
         draw.ellipse((cx - inner, cy - inner, cx + inner, cy + inner), fill=_BG)
+        center_val = _compact_metric(total, series.metric)
+        draw.text((cx, cy - 8 * scale), center_val, font=font_center, fill=_TEXT, anchor="mm")
+        draw.text((cx, cy + 14 * scale), "TOP SUMME", font=font_center_sub, fill=_MUTED, anchor="mm")
 
-    lx = 404 * scale
-    ly0, ly1 = 176 * scale, 348 * scale
+    lx = 348 * scale
+    ly0, ly1 = 174 * scale, 354 * scale
     count = len(series.values)
     if count:
         row_h = (ly1 - ly0) / count
@@ -427,14 +591,15 @@ def _render_donut_png(series: ChartViewSeries) -> bytes:
             )
             draw.text(
                 (lx + 22 * scale, cy_row),
-                _shorten_text(label, 18),
+                _shorten_text(label, 16),
                 font=font_legend,
                 fill=_MUTED,
                 anchor="lm",
             )
+            val_compact = _compact_metric(value, series.metric)
             draw.text(
                 (width - 32 * scale, cy_row),
-                f"{pct:.0f}%",
+                f"{val_compact} · {pct:.0f}%",
                 font=font_pct,
                 fill=_TEXT,
                 anchor="rm",

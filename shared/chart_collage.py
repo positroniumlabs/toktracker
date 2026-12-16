@@ -25,6 +25,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
 from typing import List, Optional, Sequence, Tuple
 
@@ -502,12 +503,12 @@ def _render_collage(
 
     margin = _MARGIN
     gap = _GAP
-    header_height = _HEADER_HEIGHT if title else 0
+    header_height = _HEADER_HEIGHT
     width = margin * 2 + cols * IMAGE_WIDTH + (cols - 1) * gap
     height = (
         margin * 2
         + header_height
-        + (gap if title else 0)
+        + gap
         + rows * IMAGE_HEIGHT
         + (rows - 1) * gap
     )
@@ -516,23 +517,47 @@ def _render_collage(
     draw = ImageDraw.Draw(canvas)
     draw.rectangle((0, 0, 5, height), fill=_COLLAGE_ACCENT)
 
-    if title:
-        brand_font = _font(True, 20, 700)
-        title_font = _font(False, 24, 500)
-        draw.text(
-            (margin + 6, margin + 2),
-            "// TT-INTELLIGENCE · BILDKOLLAGE",
-            font=brand_font,
-            fill=_COLLAGE_ACCENT,
-        )
-        draw.text(
-            (margin + 6, margin + 28),
-            title,
-            font=title_font,
-            fill=_COLLAGE_TEXT,
-        )
+    brand_font = _font(True, 20, 700)
+    title_font = _font(False, 24, 500)
+    meta_font = _font(True, 16, 500)
 
-    y_start = margin + (header_height + gap if title else 0)
+    periods = {tile.period for tile in tiles}
+    metrics = {tile.metric for tile in tiles}
+    period_text = _combined_label(periods, PERIOD_LABELS)
+    metric_text = _combined_label(metrics, METRIC_LABELS)
+    seen_scopes: List[str] = []
+    for tile in tiles:
+        s_lbl = _scope_label(tile)
+        if s_lbl not in seen_scopes:
+            seen_scopes.append(s_lbl)
+    scope_text = ", ".join(seen_scopes[:3])
+    if len(seen_scopes) > 3:
+        scope_text += f" +{len(seen_scopes) - 3}"
+
+    subtitle_text = title or f"{scope_text} · {period_text} · {metric_text}"
+    meta_text = f"{cols}×{rows} · {len(tiles)} KACHELN · STAND {datetime.now().strftime('%H:%M')}"
+
+    draw.text(
+        (margin + 6, margin + 2),
+        "// TT-INTELLIGENCE · BILDERKOLLAGE",
+        font=brand_font,
+        fill=_COLLAGE_ACCENT,
+    )
+    draw.text(
+        (width - margin, margin + 4),
+        meta_text,
+        font=meta_font,
+        fill=(157, 169, 183),
+        anchor="ra",
+    )
+    draw.text(
+        (margin + 6, margin + 28),
+        subtitle_text,
+        font=title_font,
+        fill=_COLLAGE_TEXT,
+    )
+
+    y_start = margin + header_height + gap
     label_font = _font(True, 16, 700)
 
     for index, (image, tile) in enumerate(zip(images, tiles, strict=True)):
@@ -661,7 +686,8 @@ def build_chart_collage(
             rows * IMAGE_HEIGHT
             + (rows - 1) * _GAP
             + 2 * _MARGIN
-            + (_HEADER_HEIGHT + _GAP if clean_title else 0)
+            + _HEADER_HEIGHT
+            + _GAP
         ),
         caption=_collage_caption(tile_list, int(rows), int(cols), clean_title),
         rows=int(rows),

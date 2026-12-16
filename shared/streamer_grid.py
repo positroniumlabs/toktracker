@@ -18,6 +18,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -173,7 +174,7 @@ def _render_grid(
 
     columns = 6 if count > 12 else 4 if count > 4 else 2
     grid_rows = max(1, math.ceil(count / columns))
-    header = GRID_HEADER_HEIGHT if title else 0
+    header = GRID_HEADER_HEIGHT
     width = (
         GRID_MARGIN * 2
         + columns * CARD_WIDTH
@@ -182,7 +183,7 @@ def _render_grid(
     height = (
         GRID_MARGIN * 2
         + header
-        + (GRID_GAP if title else 0)
+        + GRID_GAP
         + grid_rows * CARD_HEIGHT
         + (grid_rows - 1) * GRID_GAP
     )
@@ -193,6 +194,7 @@ def _render_grid(
 
     font_brand = _font(True, 20, 700)
     font_title = _font(False, 26, 500)
+    font_meta = _font(True, 15, 500)
     font_rank = _font(True, 16, 700)
     font_user = _font(False, 22, 700)
     font_status = _font(True, 14, 500)
@@ -200,21 +202,38 @@ def _render_grid(
     font_secondary = _font(True, 17, 500)
     font_detail = _font(False, 14, 500)
 
-    if title:
-        draw.text(
-            (GRID_MARGIN + 6, GRID_MARGIN + 2),
-            "// TT-INTELLIGENCE · STREAMER GRID",
-            font=font_brand,
-            fill=_ACCENT,
-        )
-        draw.text(
-            (GRID_MARGIN + 6, GRID_MARGIN + 30),
-            title,
-            font=font_title,
-            fill=_TEXT,
-        )
+    total_eur = sum(float(row.get("eur_net") or 0.0) for row in rows)
+    total_coins = sum(int(row.get("total_coins") or 0) for row in rows)
+    header_title = title or (
+        f"{count} STREAMER · {PERIOD_LABELS.get(period, period.upper())} · "
+        f"{METRIC_LABELS.get(metric, metric.upper())}"
+    )
+    meta_right = (
+        f"SUMME € {format_eur(total_eur)} · {format_coins(total_coins)} COINS · "
+        f"STAND {datetime.now().strftime('%H:%M')}"
+    )
 
-    y_start = GRID_MARGIN + (header + GRID_GAP if title else 0)
+    draw.text(
+        (GRID_MARGIN + 6, GRID_MARGIN + 2),
+        "// TT-INTELLIGENCE · STREAMER GRID",
+        font=font_brand,
+        fill=_ACCENT,
+    )
+    draw.text(
+        (width - GRID_MARGIN, GRID_MARGIN + 4),
+        meta_right,
+        font=font_meta,
+        fill=_MUTED,
+        anchor="ra",
+    )
+    draw.text(
+        (GRID_MARGIN + 6, GRID_MARGIN + 30),
+        header_title,
+        font=font_title,
+        fill=_TEXT,
+    )
+
+    y_start = GRID_MARGIN + header + GRID_GAP
     for index, row in enumerate(rows):
         grid_row, grid_col = divmod(index, columns)
         x = GRID_MARGIN + grid_col * (CARD_WIDTH + GRID_GAP)
@@ -274,12 +293,24 @@ def _render_grid(
 
         gifts = int(row.get("gift_events_count") or 0)
         pct = float(row.get("pct_of_total") or 0.0)
+        avg_gift = ""
+        if gifts > 0:
+            if metric == "coins":
+                avg_gift = f" · Ø {format_coins(coins_value / gifts)}"
+            else:
+                avg_gift = f" · Ø € {format_eur(eur_value / gifts)}"
         draw.text(
             (x + 16, y + 156),
-            f"{gifts:,} Gifts · {pct:.1f}%".replace(",", "."),
+            f"{gifts:,} Gifts · {pct:.1f}%{avg_gift}".replace(",", "."),
             font=font_detail,
             fill=_MUTED,
         )
+        if pct > 0:
+            bar_w = max(4, int((CARD_WIDTH - 4) * min(100.0, pct) / 100.0))
+            draw.rectangle(
+                (x + 4, y + CARD_HEIGHT - 4, x + 4 + bar_w, y + CARD_HEIGHT),
+                fill=_ACCENT if is_live else _PRIMARY,
+            )
 
     buffer = BytesIO()
     canvas.save(buffer, format="PNG", optimize=True)
@@ -322,8 +353,8 @@ def build_streamer_grid(
     )
     height = (
         GRID_MARGIN * 2
-        + (GRID_HEADER_HEIGHT if clean_title else 0)
-        + (GRID_GAP if clean_title else 0)
+        + GRID_HEADER_HEIGHT
+        + GRID_GAP
         + grid_rows * CARD_HEIGHT
         + (grid_rows - 1) * GRID_GAP
     )
