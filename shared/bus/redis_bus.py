@@ -150,7 +150,7 @@ class RedisBus(BaseBus):
         await pubsub.subscribe(channel)
 
         async def _listen_loop():
-            current_pubsub = pubsub
+            current_pubsub: Optional[Any] = pubsub
             backoff = 1.0
             while self._running:
                 try:
