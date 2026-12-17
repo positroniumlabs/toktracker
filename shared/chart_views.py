@@ -49,6 +49,7 @@ VIEW_LABELS = {
     "gifts": "GESCHENKE",
     "gifters": "SPENDER",
     "hourly_rate": "€/H",
+    "hourly_timeline": "€/H-VERLAUF",
 }
 
 VIEW_TITLES = {
@@ -58,6 +59,7 @@ VIEW_TITLES = {
     "gifts": "GESCHENKE-VERTEILUNG",
     "gifters": "TOP-SPENDER",
     "hourly_rate": "EINKOMMEN / STUNDE",
+    "hourly_timeline": "STUNDENVERDIENST-VERLAUF",
 }
 
 _KIND_BY_VIEW = {
@@ -67,6 +69,7 @@ _KIND_BY_VIEW = {
     "gifts": "donut",
     "gifters": "hbar",
     "hourly_rate": "hbar",
+    "hourly_timeline": "line",
 }
 
 _VIEW_ALIASES = {
@@ -107,6 +110,12 @@ _VIEW_ALIASES = {
     "rate": "hourly_rate",
     "eur_h": "hourly_rate",
     "effizienz": "hourly_rate",
+    "hourly_timeline": "hourly_timeline",
+    "rate_timeline": "hourly_timeline",
+    "stundenlohn_verlauf": "hourly_timeline",
+    "stundenverdienst": "hourly_timeline",
+    "eur_h_verlauf": "hourly_timeline",
+    "effizienz_verlauf": "hourly_timeline",
 }
 
 _PALETTE = (
@@ -215,12 +224,12 @@ class ChartViewSeries:
     @property
     def total_text(self) -> str:
         text = _format_value(self.total, self.metric)
-        return f"{text}/h" if self.view == "hourly_rate" else text
+        return f"{text}/h" if self.view in ("hourly_rate", "hourly_timeline") else text
 
     @property
     def peak_text(self) -> str:
         text = _format_value(self.peak, self.metric)
-        return f"{text}/h" if self.view == "hourly_rate" else text
+        return f"{text}/h" if self.view in ("hourly_rate", "hourly_timeline") else text
 
     @property
     def scope_prefix(self) -> str:
@@ -575,12 +584,51 @@ def _load_hourly_rate(
     )
 
 
+def _load_hourly_timeline(
+    data: Dict[str, Any],
+    period: str,
+    metric: str,
+    streamer_id: Optional[int],
+    streamer_name: str,
+) -> ChartViewSeries:
+    rows = list(data.get("timeline") or [])
+    if not rows:
+        return _empty_view(
+            "hourly_timeline", period, metric, streamer_id, streamer_name,
+            VIEW_TITLES["hourly_timeline"],
+        )
+    rate_key = "coins_per_hour" if metric == "coins" else "eur_per_hour"
+    values = tuple(max(0.0, float(r.get(rate_key) or 0.0)) for r in rows)
+    labels = tuple(str(r.get("label") or "")[:12] for r in rows)
+    totals = data.get("totals") or {}
+    total_rate = float(totals.get(rate_key, 0.0) or 0.0)
+    total_hours = float(totals.get("total_stream_minutes", 0) or 0) / 60.0
+    return ChartViewSeries(
+        view="hourly_timeline",
+        period=period,
+        metric=metric,
+        kind="line",
+        labels=labels,
+        values=values,
+        secondary=(),
+        title=VIEW_TITLES["hourly_timeline"],
+        subtitle=f"{len(rows)} BUCKETS · {total_hours:.1f}H STREAMZEIT",
+        total=total_rate,
+        peak=max(values, default=0.0),
+        streamer_id=streamer_id,
+        streamer_name=streamer_name,
+        hourly_rate=total_rate,
+        stream_hours=total_hours,
+    )
+
+
 _LOADERS = {
     "streamers": _load_streamers,
     "timeofday": _load_time_of_day,
     "gifts": _load_gifts,
     "gifters": _load_gifters,
     "hourly_rate": _load_hourly_rate,
+    "hourly_timeline": _load_hourly_timeline,
 }
 
 

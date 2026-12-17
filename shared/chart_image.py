@@ -162,7 +162,7 @@ def _draw_dashed_hline(
         x += dash + gap
 
 
-def _render_png(series: ChartSeries) -> bytes:
+def _render_png(series: Any) -> bytes:
     try:
         from PIL import Image, ImageDraw
     except ImportError as exc:  # pragma: no cover
@@ -210,8 +210,10 @@ def _render_png(series: ChartSeries) -> bytes:
     )
     draw.text((pad_x, 46 * scale), title, font=font_title, fill=_MUTED)
     draw.text((pad_x, 68 * scale), total_text, font=font_big, fill=_TEXT)
+    is_hourly_view = getattr(series, "view", "timeline") in ("hourly_rate", "hourly_timeline")
+    suffix_h = "/h" if is_hourly_view else ""
     info = (
-        f"PEAK {peak_text} · Ø {avg_text} · {active}/{count} AKTIV"
+        f"PEAK {peak_text} · Ø {avg_text}{suffix_h} · {active}/{count} AKTIV"
         if count
         else "Keine Daten im Zeitraum."
     )
@@ -353,9 +355,10 @@ def _draw_view_header(
             if series.metric == "eur"
             else f"{format_coins(avg_val)} Coins"
         )
-        suffix_h = "/h" if series.view == "hourly_rate" else ""
+        is_hourly_view = series.view in ("hourly_rate", "hourly_timeline")
+        suffix_h = "/h" if is_hourly_view else ""
         rate_part = ""
-        if series.view != "hourly_rate" and getattr(series, "hourly_rate", 0.0) > 0:
+        if not is_hourly_view and getattr(series, "hourly_rate", 0.0) > 0:
             r_val = float(series.hourly_rate)
             rate_str = (
                 f"€ {format_eur(r_val)}/h"
@@ -630,6 +633,8 @@ def _render_donut_png(series: ChartViewSeries) -> bytes:
 
 
 def _render_view_png(series: ChartViewSeries) -> bytes:
+    if series.kind == "line":
+        return _render_png(series)
     if series.kind == "vbar":
         return _render_vbar_png(series)
     if series.kind == "donut":

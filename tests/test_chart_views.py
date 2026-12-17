@@ -277,6 +277,60 @@ class TestChartViewKeyboard(unittest.TestCase):
         png = ci._render_view_png(series)
         self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_hourly_timeline_view_loads_and_renders(self):
+        from shared import chart_image as ci
+        from shared import chart_views as cv
+
+        self.assertEqual(cv.normalize_view("stundenlohn_verlauf"), "hourly_timeline")
+        sample = {
+            "totals": {
+                "eur_per_hour": 16.0,
+                "coins_per_hour": 3200,
+                "total_stream_minutes": 180,
+            },
+            "timeline": [
+                {"bucket": "2026-12-17 10", "label": "10:00", "eur_per_hour": 12.0, "coins_per_hour": 2400.0},
+                {"bucket": "2026-12-17 11", "label": "11:00", "eur_per_hour": 20.0, "coins_per_hour": 4000.0},
+            ],
+        }
+        with patch.object(cv, "_load_analytics", return_value=sample):
+            series = cv.load_chart_view("hourly_timeline", "24h", "eur")
+        self.assertEqual(series.view, "hourly_timeline")
+        self.assertEqual(series.kind, "line")
+        self.assertEqual(series.values, (12.0, 20.0))
+        self.assertEqual(series.peak, 20.0)
+        self.assertIn("/h", series.total_text)
+        self.assertIn("/h", series.peak_text)
+        png = ci._render_view_png(series)
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_compute_bucket_stream_minutes_with_outlier_guard(self):
+        from datetime import datetime
+
+        from shared.db.analytics import _compute_bucket_stream_minutes
+
+        timeline = [
+            {"bucket": "2026-12-17 10", "label": "10:00", "eur_net": 15.0, "coins": 3000},
+            {"bucket": "2026-12-17 11", "label": "11:00", "eur_net": 10.0, "coins": 2000},
+        ]
+        # Session 10:00..10:30 (30 Min -> 30 €/h), Session 11:00..11:02 (2 Min < 5 Min -> 0.0 Guard)
+        sessions = [
+            {
+                "started_at": datetime(2026, 12, 17, 10, 0, 0),
+                "effective_end": datetime(2026, 12, 17, 10, 30, 0),
+            },
+            {
+                "started_at": datetime(2026, 12, 17, 11, 0, 0),
+                "effective_end": datetime(2026, 12, 17, 11, 2, 0),
+            },
+        ]
+        _compute_bucket_stream_minutes(timeline, sessions, is_hourly=True)
+        self.assertEqual(timeline[0]["stream_minutes"], 30.0)
+        self.assertEqual(timeline[0]["eur_per_hour"], 30.0)
+        self.assertEqual(timeline[0]["coins_per_hour"], 6000.0)
+        self.assertEqual(timeline[1]["stream_minutes"], 2.0)
+        self.assertEqual(timeline[1]["eur_per_hour"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

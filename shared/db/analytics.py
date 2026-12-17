@@ -27,6 +27,74 @@ from shared.db.groups import get_group_streamer_ids, get_streamer_group
 from shared.db.settings import get_settings, mask_secret_settings
 from shared.db.users import list_telegram_users
 
+_MIN_HOURLY_BUCKET_MINUTES = 5.0
+
+
+def _coerce_naive_datetime(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _compute_bucket_stream_minutes(
+    timeline: List[Dict[str, Any]],
+    session_rows: List[Any],
+    is_hourly: bool,
+) -> None:
+    """Schneidet Stream-Sessions auf Timeline-Buckets und berechnet €/h & Coins/h."""
+    if not timeline:
+        return
+
+    delta = timedelta(hours=1) if is_hourly else timedelta(days=1)
+    fmt = "%Y-%m-%d %H" if is_hourly else "%Y-%m-%d"
+    buckets: List[Tuple[Dict[str, Any], datetime, datetime]] = []
+    for item in timeline:
+        b_raw = str(item.get("bucket") or "").replace("T", " ").strip()
+        try:
+            b_start = datetime.strptime(b_raw[:13] if is_hourly else b_raw[:10], fmt)
+        except ValueError:
+            b_start = None
+        if b_start is not None:
+            buckets.append((item, b_start, b_start + delta))
+        else:
+            item["stream_minutes"] = 0.0
+            item["eur_per_hour"] = 0.0
+            item["coins_per_hour"] = 0.0
+
+    intervals: List[Tuple[datetime, datetime]] = []
+    for sr in session_rows:
+        s_start = _coerce_naive_datetime(sr["started_at"])
+        s_end = _coerce_naive_datetime(sr["effective_end"])
+        if s_start is not None and s_end is not None and s_end > s_start:
+            intervals.append((s_start, s_end))
+
+    for item, b_start, b_end in buckets:
+        mins = 0.0
+        for s_start, s_end in intervals:
+            if s_end <= b_start or s_start >= b_end:
+                continue
+            ov_start = s_start if s_start > b_start else b_start
+            ov_end = s_end if s_end < b_end else b_end
+            if ov_end > ov_start:
+                mins += (ov_end - ov_start).total_seconds() / 60.0
+        item["stream_minutes"] = round(mins, 1)
+        if mins >= _MIN_HOURLY_BUCKET_MINUTES:
+            hours = mins / 60.0
+            item["eur_per_hour"] = round(float(item.get("eur_net") or 0.0) / hours, 2)
+            item["coins_per_hour"] = round(float(item.get("coins") or 0) / hours, 1)
+        else:
+            item["eur_per_hour"] = 0.0
+            item["coins_per_hour"] = 0.0
+
+
 _overview_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
@@ -1300,6 +1368,21 @@ def get_analytics_data(
 
         # 7b. Gesamte Stream-Dauer im Scope & Zeitraum (ohne LIMIT 25)
         session_cutoff_sql, session_cutoff_params = _cutoff_clause("ss.started_at", cutoff)
+        if timeline:
+            bucket_session_rows = conn.execute(
+                f"""
+                SELECT
+                    ss.started_at,
+                    COALESCE(
+                        ss.ended_at,
+                        CASE WHEN ss.status = 'active' THEN NOW() ELSE ss.started_at END
+                    ) AS effective_end
+                FROM stream_sessions ss
+                WHERE {session_scope}{session_cutoff_sql}
+                """,
+                tuple(session_scope_params) + tuple(session_cutoff_params),
+            ).fetchall()
+            _compute_bucket_stream_minutes(timeline, bucket_session_rows, is_hourly)
         duration_rows = conn.execute(
             f"""
             SELECT
