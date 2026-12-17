@@ -4,24 +4,52 @@ Der **eigene Quellcode** dieses Projekts steht unter der [MIT-Lizenz](./LICENSE)
 Dieses Dokument listet die Lizenzbedingungen der mitgelieferten bzw. benötigten
 Drittkomponenten auf, damit Weitergabe und Betrieb rechtlich nachvollziehbar sind.
 
-> **Kurzfassung:** Der eigene Code ist MIT. Die Kernabhängigkeit **TikTokLive
-> steht jedoch unter AGPL-3.0** — wer ein daraus gebautes Gesamtpaket (z. B. ein
-> Docker-Image) weitergibt, muss die AGPL-Bedingungen dieser Abhängigkeit
-> einhalten. Der eigene Betrieb des Dienstes ist davon nicht betroffen, solange
-> der Quellcode öffentlich verfügbar ist.
+> **Kurzfassung:** Der eigene Code und der neue primäre Webcast-Transport
+> **tiklive** (MIT, Talkabout Design LLC) stehen unter **MIT**. Solange
+> **TikTokLive** als Fallback im Python-Paket (`requirements.txt`) und in
+> `tiktok_service.py` eingebunden bleibt, greift bei Weitergabe eines
+> Gesamtpakets (z. B. Docker-Image) weiterhin dessen **AGPL-3.0**-Lizenz. Der
+> eigene Betrieb des Dienstes ist davon nicht betroffen, solange der Quellcode
+> öffentlich verfügbar ist.
 
 ---
 
-## 1. Maßgebliche Abhängigkeit: TikTokLive (AGPL-3.0)
+## 1. Primärer Webcast-Transport: `tiklive` (MIT)
+
+| | |
+| :--- | :--- |
+| Paket | `tiklive` (`^0.6.0`, installiert `0.6.0`) |
+| Creator / Copyright | Talkabout Design LLC (`Copyright (c) 2026 Talkabout Design LLC`) |
+| Lizenz | MIT License |
+| Quelle | https://github.com/talkaboutdesign/tiklive |
+
+Der Node.js-22-Bridge-Service [`services/tiklive/`](./services/tiklive) nutzt
+`tiklive/core` (`LiveConnection`, `TikTokWeb`) als sign-server-freien,
+primären Webcast-Transport im `hybrid`-Modus (`TIKTOK_TRANSPORT_MODE=hybrid`).
+Die MIT-Lizenz verlangt den Erhalt des Copyright- und Lizenzhinweises bei
+Weitergabe.
+
+### Node.js-Laufzeitabhängigkeiten (`services/tiklive/package.json`)
+
+| Paket | Version | Lizenz | Hinweis |
+| :--- | :--- | :--- | :--- |
+| **tiklive** | `0.6.0` | **MIT** | Talkabout Design LLC – primärer TikTok-Webcast-Connector |
+| `effect` | `4.2.1` | MIT | Laufzeit-Peer-Dependency von `tiklive` |
+| `ws` | `8.23.3` | MIT | Interner WebSocket-Server zwischen Python-Worker und Bridge |
+
+---
+
+## 1b. Fallback-Abhängigkeit: `TikTokLive` (AGPL-3.0)
 
 | | |
 | :--- | :--- |
 | Paket | `TikTokLive` 7.0.1 |
+| Creator / Autor | Isaac Kogan |
 | Lizenz | GNU Affero General Public License v3.0 (AGPL-3.0) |
 | Quelle | https://github.com/isaackogan/TikTokLive |
 
-`tiktok_service.py` bindet die Bibliothek per `import` ein; das Backend ist ohne
-sie nicht funktionsfähig.
+`tiktok_service.py` bindet die Bibliothek weiterhin per `import` als
+Fallback-Transport im `hybrid`-/`tiktoklive`-Modus ein.
 
 **Was das bedeutet:**
 
@@ -59,8 +87,9 @@ Alle Versionen sind in [`requirements.txt`](./requirements.txt) gepinnt.
 | cryptography | Apache-2.0 **oder** BSD-3-Clause | Doppellizenz, Wahlrecht bei Nutzung |
 | uvloop | MIT | nur auf Nicht-Windows-Systemen |
 | redis (Python-Client) | MIT | |
+| Pillow | MIT-CMU | Serverseitiges Chart- & Collage-Rendering |
 | **python-telegram-bot** | **LGPL-3.0** | Wird als unveränderte Abhängigkeit genutzt. Bei Weitergabe eines Images muss der Empfänger die Bibliothek austauschen können (Quelle: https://github.com/python-telegram-bot/python-telegram-bot) |
-| **TikTokLive** | **AGPL-3.0** | siehe Abschnitt 1 |
+| **TikTokLive** | **AGPL-3.0** | siehe Abschnitt 1b (Fallback) |
 
 ## 3. Eingebundene Frontend-Assets
 
