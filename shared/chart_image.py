@@ -39,13 +39,13 @@ _SUPERSAMPLE = 2
 _CACHE_TTL_SECONDS = 600.0
 _CACHE_MAX_ENTRIES = 96
 
-# Brand-Palette (eckige schwarze Karte)
-_BG = (0, 0, 0)
+# Brand-Palette (TT-INTELLIGENCE Industrial Design System: --surface / --border-subtle / --muted)
+_BG = (16, 21, 28)
 _TEXT = (244, 248, 252)
-_MUTED = (157, 169, 183)
+_MUTED = (138, 151, 168)
 _ACCENT = (63, 185, 80)
-_GRID = (36, 42, 50)
-_AREA = (20, 42, 25)
+_GRID = (28, 35, 45)
+_AREA = (22, 46, 32)
 
 # Admin-Panel-Palette (Dashboard/Chart.js) für die zusätzlichen Ansichten.
 _PALETTE = (
@@ -376,6 +376,7 @@ def _draw_view_header(
     else:
         info = "Keine Daten im Zeitraum."
     draw.text((pad_x, 126 * scale), info, font=muted_font, fill=_MUTED)
+    draw.line([(pad_x, 152 * scale), (width - pad_x, 152 * scale)], fill=_GRID, width=scale)
 
 
 def _render_hbar_png(series: ChartViewSeries) -> bytes:

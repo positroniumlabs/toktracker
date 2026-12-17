@@ -76,15 +76,17 @@ def is_card_view(value: Optional[str]) -> bool:
 _CACHE_TTL_SECONDS = 300.0
 _CACHE_MAX_ENTRIES = 32
 
-_MARGIN = 18
-_GAP = 12
-_HEADER_HEIGHT = 70
+_MARGIN = 20
+_GAP = 14
+_HEADER_HEIGHT = 76
 
-_COLLAGE_BG = (8, 11, 16)
-_COLLAGE_BORDER = (48, 54, 61)
+_COLLAGE_BG = (11, 14, 19)
+_COLLAGE_SURFACE = (16, 21, 28)
+_COLLAGE_BORDER = (39, 48, 60)
 _COLLAGE_TEXT = (244, 248, 252)
+_COLLAGE_MUTED = (138, 151, 168)
 _COLLAGE_ACCENT = (63, 185, 80)
-_COLLAGE_TAG_BG = (13, 17, 23)
+_COLLAGE_TAG_BG = (21, 27, 35)
 
 _ALL_SCOPES = frozenset({"all", "alle", "global", "*", ""})
 _GROUP_PREFIXES = ("gruppe:", "group:", "g:")
@@ -515,11 +517,19 @@ def _render_collage(
 
     canvas = Image.new("RGB", (width, height), _COLLAGE_BG)
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((0, 0, 5, height), fill=_COLLAGE_ACCENT)
 
-    brand_font = _font(True, 20, 700)
-    title_font = _font(False, 24, 500)
-    meta_font = _font(True, 16, 500)
+    # Industrial Header-Panel (--surface) mit 1px --border und linkem --accent-Streifen
+    draw.rectangle(
+        (margin, margin, width - margin, margin + header_height),
+        fill=_COLLAGE_SURFACE,
+        outline=_COLLAGE_BORDER,
+        width=1,
+    )
+    draw.rectangle((margin, margin, margin + 4, margin + header_height), fill=_COLLAGE_ACCENT)
+
+    brand_font = _font(True, 18, 700)
+    title_font = _font(False, 24, 600)
+    meta_font = _font(True, 14, 600)
 
     periods = {tile.period for tile in tiles}
     metrics = {tile.metric for tile in tiles}
@@ -538,27 +548,36 @@ def _render_collage(
     meta_text = f"{cols}×{rows} · {len(tiles)} KACHELN · STAND {datetime.now().strftime('%H:%M')}"
 
     draw.text(
-        (margin + 6, margin + 2),
+        (margin + 18, margin + 12),
         "// TT-INTELLIGENCE · BILDERKOLLAGE",
         font=brand_font,
         fill=_COLLAGE_ACCENT,
     )
-    draw.text(
-        (width - margin, margin + 4),
-        meta_text,
-        font=meta_font,
-        fill=(157, 169, 183),
-        anchor="ra",
+    meta_w = draw.textlength(meta_text, font=meta_font)
+    badge_right = width - margin - 14
+    badge_left = badge_right - meta_w - 20
+    draw.rectangle(
+        (badge_left, margin + 11, badge_right, margin + 35),
+        fill=_COLLAGE_TAG_BG,
+        outline=_COLLAGE_BORDER,
+        width=1,
     )
     draw.text(
-        (margin + 6, margin + 28),
+        (badge_right - 10, margin + 23),
+        meta_text,
+        font=meta_font,
+        fill=_COLLAGE_MUTED,
+        anchor="rm",
+    )
+    draw.text(
+        (margin + 18, margin + 38),
         subtitle_text,
         font=title_font,
         fill=_COLLAGE_TEXT,
     )
 
     y_start = margin + header_height + gap
-    label_font = _font(True, 16, 700)
+    label_font = _font(True, 15, 700)
 
     for index, (image, tile) in enumerate(zip(images, tiles, strict=True)):
         row, col = divmod(index, cols)
@@ -573,18 +592,23 @@ def _render_collage(
         draw.rectangle(
             (x - 1, y - 1, x + IMAGE_WIDTH, y + IMAGE_HEIGHT),
             outline=_COLLAGE_BORDER,
-            width=2,
+            width=1,
         )
 
         if tile.label:
             text = tile.label if len(tile.label) <= 28 else tile.label[:27] + "…"
             text_width = draw.textlength(text, font=label_font)
             right = x + IMAGE_WIDTH - 12
-            left = right - text_width - 18
-            draw.rectangle((left, y + 10, right, y + 34), fill=_COLLAGE_TAG_BG)
+            left = right - text_width - 20
+            draw.rectangle(
+                (left, y + 10, right, y + 34),
+                fill=_COLLAGE_TAG_BG,
+                outline=_COLLAGE_BORDER,
+                width=1,
+            )
             draw.rectangle((left, y + 10, left + 3, y + 34), fill=_COLLAGE_ACCENT)
             draw.text(
-                (left + 10, y + 22),
+                (left + 11, y + 22),
                 text,
                 font=label_font,
                 fill=_COLLAGE_TEXT,
