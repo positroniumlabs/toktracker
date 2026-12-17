@@ -202,7 +202,7 @@ class AppConfig:
     # Live-Alerts: Mindest-Offline-Zeit, bevor ein neuer Stream als Alert gilt.
     # Verhindert Spam bei kurzen Stream-Neustarts/Reconnects.
     live_alert_min_offline_minutes: int = int(
-        os.getenv("LIVE_ALERT_MIN_OFFLINE_MINUTES", "30")
+        os.getenv("LIVE_ALERT_MIN_OFFLINE_MINUTES", "5")
     )
 
     # Telegram Bot Konfiguration & Zugriffskontrolle

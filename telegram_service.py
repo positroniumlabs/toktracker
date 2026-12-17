@@ -649,7 +649,9 @@ class TelegramBotService:
             return
 
         # Nur alarmieren, wenn der Streamer zuvor ausreichend lange offline war.
-        # Kurze Stream-Neustarts/Reconnects sollen keinen neuen Alert auslösen.
+        # Kurze Stream-Neustarts/Reconnects sollen keinen neuen Alert auslösen,
+        # aber neu angelegte Abos (ohne bisherigen Alert) oder Chats, deren
+        # letzter Alert länger zurückliegt, sollen nicht blockiert werden.
         min_offline_minutes = max(0, int(config.live_alert_min_offline_minutes or 0))
         previous_session = await asyncio.to_thread(
             get_previous_stream_session,
@@ -663,33 +665,11 @@ class TelegramBotService:
                 offline_seconds = max(0.0, (datetime.now() - ended_at).total_seconds())
             except (TypeError, ValueError):
                 offline_seconds = None
-
-        if (
-            min_offline_minutes > 0
-            and offline_seconds is not None
-            and offline_seconds < min_offline_minutes * 60
-        ):
-            # Gleitende Dedupe: auch übersprungene Sessions markieren, damit
-            # dasselbe Event nicht später erneut verarbeitet wird.
-            for alert in alerts:
-                try:
-                    await asyncio.to_thread(
-                        mark_streamer_alert_notified,
-                        int(alert["id"]),
-                        session_id,
-                    )
-                except Exception:
-                    pass
-            if offline_seconds < 60:
-                offline_label = f"{int(offline_seconds)} Sek."
-            else:
-                offline_label = f"{offline_seconds / 60:.1f}".replace(".", ",") + " Min."
-            self._log(
-                "INFO",
-                f"Live-Alert für @{username} übersprungen: nur {offline_label} offline "
-                f"(Minimum {min_offline_minutes} Min.).",
-            )
-            return
+        prev_session_id = (
+            int(previous_session["id"])
+            if previous_session and previous_session.get("id") is not None
+            else None
+        )
 
         safe_username = quote(username, safe="")
         tiktok_web_url = f"https://www.tiktok.com/@{safe_username}/live"
@@ -765,7 +745,40 @@ class TelegramBotService:
                 last_session = alert.get("last_notified_session_id")
                 if last_session is not None and int(last_session) == session_id:
                     continue
+
                 chat_id = int(alert.get("chat_id"))
+                if (
+                    min_offline_minutes > 0
+                    and offline_seconds is not None
+                    and offline_seconds < min_offline_minutes * 60
+                    and last_session is not None
+                ):
+                    notified_recently = False
+                    last_notified_raw = alert.get("last_notified_at")
+                    if last_notified_raw:
+                        try:
+                            last_notified_dt = datetime.fromisoformat(str(last_notified_raw))
+                            notified_recently = (
+                                (datetime.now() - last_notified_dt).total_seconds()
+                                < min_offline_minutes * 60
+                            )
+                        except (TypeError, ValueError):
+                            notified_recently = False
+                    if notified_recently or (
+                        prev_session_id is not None and int(last_session) == prev_session_id
+                    ):
+                        offline_label = (
+                            f"{int(offline_seconds)} Sek."
+                            if offline_seconds < 60
+                            else f"{offline_seconds / 60:.1f}".replace(".", ",") + " Min."
+                        )
+                        self._log(
+                            "INFO",
+                            f"Live-Alert für @{username} an Chat {chat_id} übersprungen: "
+                            f"nur {offline_label} offline (Minimum {min_offline_minutes} Min.).",
+                        )
+                        continue
+
                 sent = False
                 if avatar_url.startswith(("http://", "https://")):
                     try:
@@ -5056,6 +5069,13 @@ class TelegramBotService:
             int(tg_user.id),
             (tg_user.username or "").lstrip("@"),
         )
+        live_hint = ""
+        if int(streamer.get("is_live") or 0):
+            live_url = f"https://www.tiktok.com/@{quote(uname, safe='')}/live"
+            live_hint = (
+                f"\n\n{bf.LIVE} Aktuell bereits live: "
+                f'<a href="{html.escape(live_url, quote=True)}">TikTok Live öffnen →</a>'
+            )
         warning = ""
         if not int(streamer.get("auto_monitor") or 0):
             warning = (
@@ -5064,6 +5084,7 @@ class TelegramBotService:
             )
         await update.effective_message.reply_text(
             f"Live-Alert für {bf.handle(uname)} aktiviert."
+            f"{live_hint}"
             f"{warning}",
             parse_mode=ParseMode.HTML,
         )

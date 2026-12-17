@@ -195,11 +195,15 @@ class TestTelegramAlertDispatch(unittest.IsolatedAsyncioTestCase):
 
         streamer = upsert_streamer("alert_min_offline_short")
         streamer_id = int(streamer["id"])
-        chat_id = -1009000000101
-        remove_streamer_alert(streamer_id, chat_id)
-        add_streamer_alert(streamer_id, chat_id, chat_title="Short Gap")
+        chat_existing = -1009000000101
+        chat_new = -1009000000111
+        remove_streamer_alert(streamer_id, chat_existing)
+        remove_streamer_alert(streamer_id, chat_new)
+        existing_alert = add_streamer_alert(streamer_id, chat_existing, chat_title="Short Gap")
+        add_streamer_alert(streamer_id, chat_new, chat_title="Brand New Sub")
 
         previous_id = start_stream_session(streamer_id, room_id="room-prev")
+        mark_streamer_alert_notified(int(existing_alert["id"]), previous_id)
         end_stream_session(streamer_id, previous_id)
         current_id = start_stream_session(streamer_id, room_id="room-current")
 
@@ -212,9 +216,55 @@ class TestTelegramAlertDispatch(unittest.IsolatedAsyncioTestCase):
                 self._dispatch_payload(streamer_id, "alert_min_offline_short", current_id)
             )
 
-        self.assertEqual(service._app.bot.messages, [])
-        subscriptions = list_streamer_alert_subscriptions(chat_id=chat_id)
-        self.assertEqual(int(subscriptions[0]["last_notified_session_id"]), current_id)
+        # Bestehendes Abo wurde kürzlich benachrichtigt -> übersprungen;
+        # neues Abo ohne bisherigen Alert -> bekommt trotzdem den ersten Alert.
+        self.assertEqual(len(service._app.bot.messages), 1)
+        self.assertEqual(int(service._app.bot.messages[0]["chat_id"]), chat_new)
+        subs_existing = list_streamer_alert_subscriptions(chat_id=chat_existing)
+        self.assertEqual(int(subs_existing[0]["last_notified_session_id"]), previous_id)
+        subs_new = list_streamer_alert_subscriptions(chat_id=chat_new)
+        self.assertEqual(int(subs_new[0]["last_notified_session_id"]), current_id)
+        remove_streamer_alert(streamer_id, chat_existing)
+        remove_streamer_alert(streamer_id, chat_new)
+
+    async def test_skipped_alert_does_not_chain_block_later_session(self):
+        from config import config
+        from telegram_service import TelegramBotService
+
+        streamer = upsert_streamer("alert_no_chain_block")
+        streamer_id = int(streamer["id"])
+        chat_id = -1009000000112
+        remove_streamer_alert(streamer_id, chat_id)
+        alert = add_streamer_alert(streamer_id, chat_id, chat_title="No Chain")
+
+        s1 = start_stream_session(streamer_id, room_id="room-1")
+        mark_streamer_alert_notified(int(alert["id"]), s1)
+        # Letzter Alert liegt bereits 15 Min. zurück (> 10 Min. Cooldown).
+        old_alert_time = (datetime.now() - timedelta(minutes=15)).isoformat(timespec="seconds")
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE streamer_alerts SET last_notified_at = ? WHERE id = ?",
+                (old_alert_time, int(alert["id"])),
+            )
+        end_stream_session(streamer_id, s1)
+
+        # Eine kurze Zwischensession s2 endete erst vor 3 Min., wurde aber nicht gemeldet.
+        s2 = start_stream_session(streamer_id, room_id="room-2")
+        end_stream_session(streamer_id, s2)
+        s3 = start_stream_session(streamer_id, room_id="room-3")
+
+        service = TelegramBotService()
+        service._state = "running"
+        service._app = FakeApp()
+
+        with patch.object(config, "live_alert_min_offline_minutes", 10):
+            await service._send_live_status_alert(
+                self._dispatch_payload(streamer_id, "alert_no_chain_block", s3)
+            )
+
+        self.assertEqual(len(service._app.bot.messages), 1)
+        subs = list_streamer_alert_subscriptions(chat_id=chat_id)
+        self.assertEqual(int(subs[0]["last_notified_session_id"]), s3)
         remove_streamer_alert(streamer_id, chat_id)
 
     async def test_sends_alert_after_offline_gap(self):

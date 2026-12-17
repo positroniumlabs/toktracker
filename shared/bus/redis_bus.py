@@ -150,29 +150,51 @@ class RedisBus(BaseBus):
         await pubsub.subscribe(channel)
 
         async def _listen_loop():
-            try:
-                async for msg in pubsub.listen():
+            current_pubsub = pubsub
+            backoff = 1.0
+            while self._running:
+                try:
+                    if current_pubsub is None:
+                        await self.connect()
+                        assert self._async_client is not None
+                        current_pubsub = self._async_client.pubsub()
+                        await current_pubsub.subscribe(channel)
+                        logger.info("PubSub-Abo für %s wiederhergestellt.", channel)
+                    backoff = 1.0
+                    async for msg in current_pubsub.listen():
+                        if not self._running:
+                            break
+                        if msg.get("type") == "message":
+                            try:
+                                data = json.loads(msg.get("data", "{}"))
+                                res = handler(data)
+                                if asyncio.iscoroutine(res):
+                                    await res
+                            except Exception as exc:
+                                logger.error("Fehler im PubSub-Handler für %s: %s", channel, exc)
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
                     if not self._running:
                         break
-                    if msg.get("type") == "message":
+                    logger.error(
+                        "PubSub Listen-Fehler auf %s (%s) – Reconnect in %.1fs...",
+                        channel,
+                        exc,
+                        backoff,
+                    )
+                finally:
+                    if current_pubsub is not None:
                         try:
-                            data = json.loads(msg.get("data", "{}"))
-                            res = handler(data)
-                            if asyncio.iscoroutine(res):
-                                await res
-                        except Exception as exc:
-                            logger.error("Fehler im PubSub-Handler für %s: %s", channel, exc)
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
+                            await current_pubsub.unsubscribe(channel)
+                            await current_pubsub.aclose()
+                        except Exception:
+                            pass
+                        current_pubsub = None
+
                 if self._running:
-                    logger.error("PubSub Listen-Fehler auf %s: %s", channel, exc)
-            finally:
-                try:
-                    await pubsub.unsubscribe(channel)
-                    await pubsub.aclose()
-                except Exception:
-                    pass
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2.0, 15.0)
 
         task = asyncio.create_task(_listen_loop())
         self._sub_tasks.append(task)
