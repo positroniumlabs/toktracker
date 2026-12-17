@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [stream, main]
+    tags: ["v*"]
   pull_request:
 
 concurrency:
@@ -78,6 +79,10 @@ jobs:
 
       - name: Mypy (Typen, kuratierter Scope)
         run: mypy
+
+      - name: Versionierungs- & Tag-Konsistenz prüfen
+        run: |
+          python -c "from pathlib import Path; import os, re; v = Path('VERSION').read_text().strip(); assert re.fullmatch(r'\d+\.\d+\.\d+', v), v; ref = os.getenv('GITHUB_REF', ''); assert not ref.startswith('refs/tags/v') or ref == f'refs/tags/v{v}', f'{ref} != v{v}'"
 
       - name: Tests
         run: pytest
