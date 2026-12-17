@@ -39,7 +39,15 @@ from shared.widget_chart import (
 if TYPE_CHECKING:  # pragma: no cover - nur für Typen
     from shared.widget_chart import ChartWidget
 
-CHART_VIEWS = ("timeline", "streamers", "timeofday", "gifts", "gifters", "hourly_rate")
+CHART_VIEWS = (
+    "timeline",
+    "streamers",
+    "timeofday",
+    "gifts",
+    "gifters",
+    "hourly_rate",
+    "hourly_timeline",
+)
 DEFAULT_CHART_VIEW = "timeline"
 
 VIEW_LABELS = {
