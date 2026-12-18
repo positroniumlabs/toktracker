@@ -105,12 +105,13 @@ class TestBotFormatting(unittest.TestCase):
     def test_header_uses_brand_and_escapes(self):
         out = bf.header(1, "Finanzen")
         self.assertIn("TT-INTELLIGENCE", out)
-        self.assertIn("01 / FINANZEN", out)
+        self.assertIn("Finanzen", out)
+        self.assertNotIn("// TT-INTELLIGENCE", out)
 
     def test_kv_table_is_monospace_and_escaped(self):
-        out = bf.kv_table([("NETTO", "€ 1,00"), ("NAME", "<script>")])
+        out = bf.kv_table([("Netto", "€ 1,00"), ("Name", "<script>")])
         self.assertTrue(out.startswith("<pre>"))
-        self.assertIn("NETTO", out)
+        self.assertIn("Netto", out)
         self.assertIn("&lt;script&gt;", out)
 
     def test_chunking_keeps_messages_below_limit(self):
@@ -131,24 +132,24 @@ class TestBotFormatting(unittest.TestCase):
         self.assertEqual(sections, sorted(sections))
 
     def test_notice_follows_uniform_anatomy(self):
-        out = bf.notice(bf.SEC_ADMIN, bf.AREA_ADMIN, "ok", "Gespeichert", "▪ Body")
+        out = bf.notice(bf.SEC_ADMIN, bf.AREA_ADMIN, "ok", "Gespeichert", "• Body")
         lines = out.split("\n")
-        self.assertIn("// TT-INTELLIGENCE · 04 / ", lines[0])
+        self.assertIn("<b>TT-INTELLIGENCE</b>", lines[0])
         self.assertIn("✅", lines[1])
-        self.assertIn("<b>GESPEICHERT</b>", lines[1])
-        self.assertEqual(lines[2], "▪ Body")
-        self.assertIn("TT-I ·", lines[-1])
+        self.assertIn("<b>Gespeichert</b>", lines[1])
+        self.assertEqual(lines[2], "• Body")
+        self.assertIn("TT-INTELLIGENCE ·", lines[-1])
 
     def test_notice_escapes_title_and_skips_empty_body(self):
         out = bf.notice(bf.SEC_PUBLIC, bf.AREA_PUBLIC, "error", "<b>x</b>")
-        self.assertIn("&lt;B&gt;X&lt;/B&gt;", out)
-        self.assertNotIn("▪", out.split("\n")[2])
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", out)
+        self.assertNotIn("•", out.split("\n")[2])
 
     def test_usage_renders_bullets(self):
         out = bf.usage(bf.SEC_STATS, bf.AREA_STATS, ["<code>/a</code>", "<code>/b</code>"])
-        self.assertIn("<b>VERWENDUNG</b>", out)
-        self.assertIn("▪ <code>/a</code>", out)
-        self.assertIn("▪ <code>/b</code>", out)
+        self.assertIn("<b>Verwendung</b>", out)
+        self.assertIn("• <code>/a</code>", out)
+        self.assertIn("• <code>/b</code>", out)
 
 
 class TestVersioning(unittest.TestCase):

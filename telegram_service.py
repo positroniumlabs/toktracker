@@ -712,7 +712,7 @@ class TelegramBotService:
 
         started_at = datetime.now()
         text_lines = [
-            bf.header(bf.SEC_ALERT, "LIVE-ALERT"),
+            bf.header(bf.SEC_ALERT, "Live-Alert"),
             bf.blockquote(
                 f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
             ),
@@ -857,7 +857,7 @@ class TelegramBotService:
             await query.answer("Keine FLV/HLS-URLs verfügbar.", show_alert=True)
             return
 
-        lines = [bf.header(bf.SEC_ALERT, "STREAM-URLS")]
+        lines = [bf.header(bf.SEC_ALERT, "Stream-URLs")]
         if username:
             lines.append(bf.blockquote(f"{bf.LIVE} · {bf.handle(username)}"))
         if hls_url:
@@ -4319,11 +4319,11 @@ class TelegramBotService:
     async def _format_live_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers, source = await self._fetch_live_streamers()
         lines = [
-            bf.header(bf.SEC_PUBLIC, "LIVE JETZT"),
+            bf.header(bf.SEC_PUBLIC, "Live jetzt"),
             bf.kv_table(
                 [
-                    ("LIVE", str(len(streamers))),
-                    ("QUELLE", source),
+                    ("Live", str(len(streamers))),
+                    ("Quelle", source),
                 ]
             ),
             bf.rule(),
@@ -4369,8 +4369,8 @@ class TelegramBotService:
     def _format_streamers_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers = get_all_streamers_summary()
         lines = [
-            bf.header(bf.SEC_PUBLIC, "STREAMER-MONITOR"),
-            bf.kv_table([("KANÄLE", str(len(streamers)))]),
+            bf.header(bf.SEC_PUBLIC, "Streamer-Monitor"),
+            bf.kv_table([("Kanäle", str(len(streamers)))]),
             bf.rule(),
         ]
 
@@ -4423,12 +4423,12 @@ class TelegramBotService:
             s_id = streamer_row["id"]
             gifts = get_recent_whale_gifts(min_coins=1, streamer_id=s_id, limit=10)
             header = (
-                bf.header(bf.SEC_PUBLIC, "GIFT-TICKER")
+                bf.header(bf.SEC_PUBLIC, "Gift-Ticker")
                 + f"\n{bf.handle(streamer_row['username'])} · {html.escape(streamer_row.get('display_name') or streamer_row['username'])}"
             )
         else:
             gifts = get_recent_whale_gifts(min_coins=100, limit=10)
-            header = bf.header(bf.SEC_PUBLIC, "GIFT-TICKER") + "\n<b>NETZWERKWEIT · ≥ 100 COINS</b>"
+            header = bf.header(bf.SEC_PUBLIC, "Gift-Ticker") + "\n<b>Netzwerkweit · ≥ 100 Coins</b>"
 
         lines = [
             header,
@@ -5238,8 +5238,8 @@ class TelegramBotService:
         users = await asyncio.to_thread(list_telegram_users)
         mode = await asyncio.to_thread(get_telegram_access_mode)
         lines = [
-            bf.header(bf.SEC_ADMIN, "NUTZERVERWALTUNG"),
-            bf.kv_table([("MODUS", mode.upper()), ("ERFASST", str(len(users)))]),
+            bf.header(bf.SEC_ADMIN, "Nutzerverwaltung"),
+            bf.kv_table([("Modus", mode.upper()), ("Erfasst", str(len(users)))]),
             bf.rule(),
         ]
         for u in users[:30]:
@@ -5293,8 +5293,8 @@ class TelegramBotService:
                 )
                 return
             lines = [
-                bf.header(bf.SEC_ADMIN, "LIVE-ALERTS · DIESER CHAT"),
-                bf.kv_table([("ABOS", str(len(subscriptions)))]),
+                bf.header(bf.SEC_ADMIN, "Live-Alerts · Dieser Chat"),
+                bf.kv_table([("Abos", str(len(subscriptions)))]),
                 bf.rule(),
             ]
             for sub in subscriptions:
@@ -5526,7 +5526,7 @@ class TelegramBotService:
                 pass
 
         lines = [
-            bf.header(bf.SEC_ADMIN, "STREAM-URLS"),
+            bf.header(bf.SEC_ADMIN, "Stream-URLs"),
             bf.blockquote(
                 f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
             ),
@@ -5571,7 +5571,7 @@ class TelegramBotService:
         if not context.args or context.args[0].lower() not in ("whitelist", "public"):
             curr = await asyncio.to_thread(get_telegram_access_mode)
             await update.effective_message.reply_text(
-                bf.header(bf.SEC_ADMIN, "ZUGRIFFSMODUS")
+                bf.header(bf.SEC_ADMIN, "Zugriffsmodus")
                 + f"\n\nAktuell: <b>{curr.upper()}</b>\n\n"
                 "▪ <code>/mode whitelist</code> — nur freigeschaltete Personen\n"
                 "▪ <code>/mode public</code> — alle Nutzer als Viewer\n"

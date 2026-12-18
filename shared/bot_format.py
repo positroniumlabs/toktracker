@@ -1,30 +1,13 @@
 """
-Einheitliche Textbausteine für Telegram-Nachrichten im Industrial-Stil
+Einheitliche Textbausteine für Telegram-Nachrichten im modernen, klaren UI-Stil
 der TT-INTELLIGENCE-Oberfläche.
 
-Telegram erlaubt kein CSS. „Design“ entsteht hier deshalb über:
-- Mono-Eyebrows in ``<code>`` (// TT-INTELLIGENCE · 01 / TITEL)
-- ausgerichtete Kennzahlen in ``<pre>``-Blöcken
-- ``<blockquote>`` als linke Führungslinie
-- Emojis als Kategorie-Icons in Menüs und Buttons
-- farbige Status-Emojis (🟢 ⚪ 🟡 🔴 ✅ ⏳ 🚫) für maximale Sichtbarkeit
-
-Verbindliche Nachrichten-Anatomie (gilt für ALLE Bot-Ausgaben):
-
-    1. Eyebrow-Header   header(SEC_*, "TITEL")   → // TT-INTELLIGENCE · NN / TITEL
-    2. Lead-Zeile       blockquote(...)          (optional, bei Alerts/Status)
-    3. Kennzahlen       kv_table([...])          (monospace, mobil-tauglich)
-    4. Entries          ▪-Zeilen / Rank-Zeilen
-    5. Trennlinie       rule()                   (zwischen Blöcken)
-    6. Footer           footer()                 (auf jeder eigenständigen Nachricht)
-
-Kurznachrichten (Nutzungshinweise, Fehler, Bestätigungen) laufen über
-``notice()`` bzw. ``usage()`` und folgen demselben Raster:
-Eyebrow → Statuszeile (Glyphe + fett) → Body → Footer.
-
-Die Abschnittsnummern (SEC_*) sind zentral hier definiert und spiegeln die
-Bereiche des Hilfemenüs (/start, /help), damit jede Ausgabe eindeutig
-zuordenbar bleibt. Neue Ausgaben müssen eine vorhandene SEC_* verwenden.
+Telegram erlaubt kein CSS. Ein ruhiges, modernes Layout entsteht hier über:
+- klare Überschriften (<b>TT-INTELLIGENCE</b> · <i>Bereich</i>)
+- ``<blockquote>`` als dezente Hervorhebung
+- ausgerichtete Kennzahlen in schmalen ``<pre>``-Blöcken
+- runde Aufzählungszeichen (•) und Luft zwischen Abschnitten statt ASCII-Linien
+- farbige Status-Indikatoren (🟢 ⚪ 🟡 🔴 ✅ ⏳ 🚫)
 """
 
 import html
@@ -33,12 +16,12 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 BRAND = "TT-INTELLIGENCE"
 BRAND_SHORT = "TT-I"
-RULE = "─────────────────"
+RULE = ""
 TELEGRAM_LIMIT = 4096
 
 # Erlaubte Status-Glyphen
-LIVE = "🟢 LIVE"
-OFFLINE = "⚪ OFFLINE"
+LIVE = "🟢 Live"
+OFFLINE = "⚪ Offline"
 
 # ---------------------------------------------------------------------------
 # Abschnitts-Registry
@@ -54,12 +37,12 @@ SEC_RADAR = 3    # 🎯 Radar: /radar, /whales, /donor, /vip, /loyalty
 SEC_ADMIN = 4    # 🔐 Verwaltung: /login, /collage, /add, /track, /stop, /alert,
                  #    /allow, /revoke, /users, /mode, /streamurl
 
-# Bereichs-Titel für den Eyebrow von Kurznachrichten (notice/usage)
-AREA_ALERT = "🔔 ALERTS"
-AREA_PUBLIC = "🌐 ÖFFENTLICH"
-AREA_STATS = "📊 STATISTIK"
-AREA_RADAR = "🎯 RADAR"
-AREA_ADMIN = "🔐 VERWALTUNG"
+# Bereichs-Titel für den Header von Kurznachrichten (notice/usage)
+AREA_ALERT = "🔔 Alerts"
+AREA_PUBLIC = "🌐 Öffentlich"
+AREA_STATS = "📊 Statistik"
+AREA_RADAR = "🎯 Radar"
+AREA_ADMIN = "🔐 Verwaltung"
 
 # Status-Glyphen für Kurznachrichten
 NOTICE_GLYPHS = {
@@ -82,19 +65,19 @@ def handle(username: object) -> str:
 
 
 def header(index: int, title: str) -> str:
-    """Abschnitts-Eyebrow im Stil der Startseite."""
-    return f"<code>// {BRAND} · {index:02d} / {esc(title).upper()}</code>"
+    """Moderner Nachrichten-Header mit Markenbezug und Bereichstitel."""
+    return f"<b>{BRAND}</b> · <i>{esc(title)}</i>"
 
 
 def eyebrow(label: str) -> str:
-    return f"<code>// {esc(label).upper()}</code>"
+    return f"<b>{esc(label)}</b>"
 
 
 def rule() -> str:
     return RULE
 
 
-def kv_table(rows: Iterable[Tuple[str, str]], width: int = 34) -> str:
+def kv_table(rows: Iterable[Tuple[str, str]], width: int = 28) -> str:
     """
     Monospace-Tabelle für ausgerichtete Kennzahlen.
 
@@ -103,7 +86,7 @@ def kv_table(rows: Iterable[Tuple[str, str]], width: int = 34) -> str:
     """
     lines: List[str] = []
     for label, value in rows:
-        lab = str(label).upper()
+        lab = str(label)
         val = str(value)
         gap = max(1, width - len(lab) - len(val))
         lines.append(f"{lab}{' ' * gap}{val}")
@@ -124,12 +107,12 @@ def worker_status(state: str) -> str:
     if value in ("live", "connected", "streaming"):
         return LIVE
     if value in ("error", "failed"):
-        return "🔴 ERROR"
+        return "🔴 Error"
     if value in ("connecting", "backoff", "polling", "polling_offline"):
-        return f"🟡 {value.upper()}"
+        return f"🟡 {value.capitalize()}"
     if not value:
-        return "⚪ UNKNOWN"
-    return f"⚪ {value.upper()}"
+        return "⚪ Unknown"
+    return f"⚪ {value.capitalize()}"
 
 
 def rank(index: int) -> str:
@@ -138,27 +121,15 @@ def rank(index: int) -> str:
 
 def footer(timestamp: Optional[datetime] = None) -> str:
     ts = timestamp or datetime.now()
-    return f"<code>{BRAND_SHORT} · {ts.strftime('%d.%m.%Y %H:%M')}</code>"
+    return f"<i>{BRAND} · {ts.strftime('%d.%m.%Y, %H:%M')}</i>"
 
 
 def notice(section: int, area: str, kind: str, title: str, body: str = "") -> str:
     """
     Einheitliche Kurznachricht für Nutzungshinweise, Fehler und Bestätigungen.
-
-    Aufbau (verbindliches Raster für alle Nicht-Listen-Ausgaben)::
-
-        // TT-INTELLIGENCE · NN / BEREICH     Eyebrow via header(section, area)
-        GLYPHE <b>TITEL</b>                   Statuszeile (Glyphe aus NOTICE_GLYPHS)
-        Body                                   optional, mehrere Zeilen möglich
-        TT-I · DD.MM.YYYY HH:MM               Footer
-
-    ``kind`` ist einer der Schlüssel aus ``NOTICE_GLYPHS`` (info/ok/warn/error).
-    ``body`` wird unverändert übernommen und muss vom Aufrufer bereits
-    HTML-escaped übergeben werden (gleicher Vertrag wie bei den anderen
-    Bausteinen: nur ``esc()``-geprüfte Nutzerdaten einsetzen).
     """
-    glyph = NOTICE_GLYPHS.get(kind, "▪")
-    lines = [header(section, area), f"{glyph} <b>{esc(title.upper())}</b>"]
+    glyph = NOTICE_GLYPHS.get(kind, "•")
+    lines = [header(section, area), f"{glyph} <b>{esc(title)}</b>"]
     if body.strip():
         lines.append(body.strip("\n"))
     lines.append(footer())
@@ -167,22 +138,18 @@ def notice(section: int, area: str, kind: str, title: str, body: str = "") -> st
 
 def usage(section: int, area: str, rows: Sequence[str]) -> str:
     """
-    Verwendungs-Hinweis im Einheitsstil (Info-Notice mit ▪-Aufzählung).
-
-    ``rows`` enthält die Befehlszeilen bereits HTML-sicher, z.B.
-    ``"<code>/allow &lt;id|@user&gt; [rolle]</code> — Nutzer freischalten"``.
+    Verwendungs-Hinweis im Einheitsstil.
     """
-    body = "\n".join(f"▪ {row}" for row in rows)
+    body = "\n".join(f"• {row}" for row in rows)
     return notice(section, area, "info", "Verwendung", body)
 
 
 def case_title(title: str) -> str:
-    """Überschriften bleiben im industriellen Look uppercase."""
-    return f"<b>{esc(title).upper()}</b>"
+    return f"<b>{esc(title)}</b>"
 
 
 def bullet(label: str, value: str) -> str:
-    return f"▪ {esc(label)}: <b>{value}</b>"
+    return f"• {esc(label)}: <b>{value}</b>"
 
 
 def chunk_message(text: str, limit: int = TELEGRAM_LIMIT) -> Sequence[str]:
