@@ -10,7 +10,7 @@ pro Datei hoch.
 
 from pathlib import Path
 
-_FALLBACK_VERSION = "3.1.0"
+_FALLBACK_VERSION = "3.1.1"
 _VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
 
 
