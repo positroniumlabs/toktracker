@@ -78,7 +78,8 @@ class TestBasePathDeployment(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertIn('var LOGIN_NEXT = "/chat-intelligence"', res.text)
-        self.assertIn("widget-callback?next=", res.text)
+        self.assertIn('data-onauth="onTelegramAuth(user)"', res.text)
+        self.assertNotIn("data-auth-url", res.text)
 
     async def test_authenticated_login_redirects_to_next_with_prefix(self):
         token = admin_auth_manager.create_session_token(admin_label="base_path_admin")

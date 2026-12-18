@@ -66,31 +66,26 @@ def enrich_session_permissions(payload: Optional[Dict[str, Any]]) -> Optional[Di
 
     grants: List[str] = []
     denies: List[str] = []
-    try:
-        identifier = payload.get("telegram_id") or payload.get("sub")
-        user_row = get_telegram_user_by_identifier(identifier) if identifier else None
-        if user_row:
-            overrides = get_telegram_user_permission_overrides(int(user_row["id"]))
-            grants = list(overrides.get("grants") or [])
-            denies = list(overrides.get("denies") or [])
-            # Session-Revocation: Rolle und Sperrstatus sind im Token eingefroren
-            # (HMAC ohne Server-State). Eine Sperrung oder Rollen-Aenderung in
-            # /access muss aber ohne erneuten Login greifen - deshalb werden
-            # beide pro Request aus der DB nachgeladen.
-            # NUR fuer telegram_id-basierte Sessions: OTP-Sessions tragen als
-            # `sub` das Label des *freigebenden* Admins; ein Refresh wuerde dem
-            # Login-Nutzer deren Rechte geben.
-            if payload.get("telegram_id"):
-                if user_row:
-                    payload["role"] = normalize_role(user_row.get("role"))
-                    payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
-                else:
-                    payload["role"] = ROLE_VIEWER
-                    payload["is_allowed"] = 0
-    except Exception as exc:
-        logger.warning("Rechte konnten nicht geladen werden; Session wird abgelehnt: %s", exc)
-        payload["role"] = ROLE_VIEWER
-        payload["is_allowed"] = 0
+    telegram_id = payload.get("telegram_id")
+    if telegram_id is not None:
+        try:
+            # Nur die unveränderliche Telegram-ID verknüpft eine Session mit
+            # DB-Rechten. Das Sub-Label delegierter OTP-Sessions wird niemals
+            # als Benutzername nachgeladen.
+            user_row = get_telegram_user_by_identifier(int(telegram_id))
+            if user_row:
+                overrides = get_telegram_user_permission_overrides(int(user_row["id"]))
+                grants = list(overrides.get("grants") or [])
+                denies = list(overrides.get("denies") or [])
+                payload["role"] = normalize_role(user_row.get("role"))
+                payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
+            else:
+                payload["role"] = ROLE_VIEWER
+                payload["is_allowed"] = 0
+        except Exception as exc:
+            logger.warning("Rechte konnten nicht geladen werden; Session wird abgelehnt: %s", exc)
+            payload["role"] = ROLE_VIEWER
+            payload["is_allowed"] = 0
 
     payload["permission_grants"] = grants
     payload["permission_denies"] = denies

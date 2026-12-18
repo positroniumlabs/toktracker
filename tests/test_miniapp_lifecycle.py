@@ -15,19 +15,9 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-import pytest
 
 from app import app
 from shared.config import config
-
-# Produktiv-Bug (nicht im Test-Bereich behebbar): app.py security_headers_middleware
-# ruft response.headers.pop("X-Frame-Options", None) auf; Starlette MutableHeaders
-# besitzt kein .pop() -> jeder Request auf /miniapp endet in einem 500.
-MINIAPP_HEADERS_BUG = (
-    "Produktiv-Bug app.py: security_headers_middleware nutzt "
-    "response.headers.pop('X-Frame-Options', None); Starlette MutableHeaders hat "
-    "kein .pop() -> /miniapp crashlt mit 500"
-)
 
 
 class TestMiniAppLifecycle(unittest.IsolatedAsyncioTestCase):
@@ -47,7 +37,6 @@ class TestMiniAppLifecycle(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("/login", res.headers["location"])
                     self.assertIn("next=%2Fpublic", res.headers["location"])
 
-    @pytest.mark.xfail(strict=True, reason=MINIAPP_HEADERS_BUG)
     async def test_frozen_miniapp_route_redirects_to_web_panel(self):
         with patch.object(config, "miniapp_enabled", False):
             res = await self.client.get("/miniapp")
@@ -55,7 +44,6 @@ class TestMiniAppLifecycle(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/login", res.headers["location"])
             self.assertIn("next=%2Fpublic", res.headers["location"])
 
-    @pytest.mark.xfail(strict=True, reason=MINIAPP_HEADERS_BUG)
     async def test_enabled_route_renders_miniapp(self):
         with patch.object(config, "miniapp_enabled", True):
             res = await self.client.get("/miniapp")

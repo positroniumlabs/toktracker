@@ -276,6 +276,16 @@ class AdminAuthManager:
             return "env_admin"
         return None
 
+    def _consume_auth_replay(self, purpose: str, value: str, auth_date: int, now: int) -> bool:
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        ttl = max(1, 86400 - max(0, now - auth_date))
+        try:
+            hits = self.bus.incr_kv_sync(f"tt:auth:{purpose}_replay:{digest}", ttl=ttl)
+        except Exception as exc:
+            logger.warning("Replay-Schutz für %s ist nicht verfügbar: %s", purpose, exc)
+            return False
+        return hits == 1
+
     def verify_telegram_auth(self, auth_data: Dict[str, Any]) -> Tuple[bool, Optional[str], Optional[str]]:
         received_hash = auth_data.get("hash")
         if not received_hash or not isinstance(received_hash, str):
@@ -314,6 +324,10 @@ class AdminAuthManager:
             computed_hash.encode("ascii"), received_hash.encode("utf-8")
         ):
             return False, "Ungültige kryptografische Signatur", None
+
+        replay_value = f"{data_check_string}\n{received_hash}"
+        if not self._consume_auth_replay("telegram_widget", replay_value, auth_date, now):
+            return False, "Login-Sitzung wurde bereits verwendet oder ist nicht mehr prüfbar", None
 
         telegram_id = auth_data.get("id")
         username = (auth_data.get("username") or "").strip().lstrip("@")
@@ -427,10 +441,7 @@ class AdminAuthManager:
             user_data = json.loads(user_raw) if user_raw else {}
             if not isinstance(user_data, dict):
                 return None
-            replay_digest = hashlib.sha256(init_data.encode("utf-8")).hexdigest()
-            replay_ttl = max(1, 86400 - max(0, now - auth_date))
-            hits = self.bus.incr_kv_sync(f"tt:auth:webapp_replay:{replay_digest}", ttl=replay_ttl)
-            if hits != 1:
+            if not self._consume_auth_replay("webapp", init_data, auth_date, now):
                 return None
 
             return {

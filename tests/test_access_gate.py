@@ -69,13 +69,14 @@ class TestGateBlocksAnonymous(GateTestCase):
         self.assertEqual(params.get("next"), ["/chat-intelligence?period=7d"])
 
     async def test_apis_return_401_json(self):
-        for path in GATED_APIS:
-            with self.subTest(path=path):
-                res = await self.client.get(path, headers={"Accept": "application/json"})
-                self.assertEqual(res.status_code, 401)
-                body = res.json()
-                self.assertTrue(body.get("access_gate"))
-                self.assertIn("freigeschaltet", body.get("detail", ""))
+        with patch.object(config, "miniapp_enabled", True):
+            for path in GATED_APIS:
+                with self.subTest(path=path):
+                    res = await self.client.get(path, headers={"Accept": "application/json"})
+                    self.assertEqual(res.status_code, 401)
+                    body = res.json()
+                    self.assertTrue(body.get("access_gate"))
+                    self.assertIn("freigeschaltet", body.get("detail", ""))
 
     async def test_public_paths_stay_reachable(self):
         for path in PUBLIC_PATHS:

@@ -69,16 +69,9 @@ async def main():
         if action == "send_login_challenge":
             identifier_hint = payload.get("identifier_hint")
             client_info = payload.get("client_info", "Web-Browser")
-            challenge = None
-            if payload.get("challenge_id") and payload.get("code"):
-                # Die Challenge wurde bereits im API-Container angelegt und liegt
-                # im geteilten Redis-Store. Erneutes Anlegen wuerde eine verwaiste
-                # zweite Challenge hinterlassen.
-                challenge = {"challenge_id": payload["challenge_id"], "code": payload["code"]}
             return await telegram_bot_service.send_admin_login_challenge(
                 identifier_hint=identifier_hint,
                 client_info=client_info,
-                challenge=challenge,
             )
         elif action == "send_report_now":
             chat_id = payload.get("chat_id")

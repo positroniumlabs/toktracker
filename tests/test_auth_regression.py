@@ -33,7 +33,6 @@ from unittest import mock
 from unittest.mock import patch
 
 import httpx
-import pytest
 from starlette.requests import Request
 
 from app import _extract_client_ip, _request_is_https, app
@@ -41,15 +40,6 @@ from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.config import config
 from shared.database import get_telegram_user_by_identifier, init_db, upsert_telegram_user_permission
 from shared.db._base import get_db
-
-# Produktiv-Bug (nicht im Test-Bereich behebbar): app.py security_headers_middleware
-# ruft response.headers.pop("X-Frame-Options", None) auf; Starlette MutableHeaders
-# besitzt kein .pop() -> jeder Request auf /miniapp endet in einem 500.
-MINIAPP_HEADERS_BUG = (
-    "Produktiv-Bug app.py: security_headers_middleware nutzt "
-    "response.headers.pop('X-Frame-Options', None); Starlette MutableHeaders hat "
-    "kein .pop() -> /miniapp crashlt mit 500"
-)
 
 _IP_COUNTER = itertools.count(1)
 
@@ -172,7 +162,8 @@ class TestAuthHttpContracts(unittest.IsolatedAsyncioTestCase):
 
         res = await self.client.get(
             "/api/auth/telegram/poll",
-            params={"challenge_id": cid, "client_token": "falsch-" + "x" * 20},
+            params={"challenge_id": cid},
+            headers={"X-Auth-Client-Token": "falsch-" + "x" * 20},
         )
         self.assertEqual(res.status_code, 403)
 
@@ -184,7 +175,8 @@ class TestAuthHttpContracts(unittest.IsolatedAsyncioTestCase):
         # Mit korrektem Token antwortet der Endpunkt ohne Secrets.
         res = await self.client.get(
             "/api/auth/telegram/poll",
-            params={"challenge_id": cid, "client_token": token},
+            params={"challenge_id": cid},
+            headers={"X-Auth-Client-Token": token},
         )
         self.assertEqual(res.status_code, 200)
         body = res.json()
@@ -365,7 +357,6 @@ class TestSecurityHeaders(unittest.IsolatedAsyncioTestCase):
         self.assertIn("frame-src https://oauth.telegram.org https://telegram.org", csp)
         self.assertEqual(res.headers.get("x-content-type-options"), "nosniff")
 
-    @pytest.mark.xfail(strict=True, reason=MINIAPP_HEADERS_BUG)
     async def test_miniapp_allows_telegram_framing_without_xfo(self):
         with patch.object(config, "miniapp_enabled", True):
             res = await self.client.get("/miniapp")

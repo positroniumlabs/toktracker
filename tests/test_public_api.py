@@ -10,10 +10,12 @@ except ImportError:  # pragma: no cover
 
 import unittest
 import uuid
+from unittest.mock import patch
 
 import httpx
 
 from app import app
+from shared.config import config
 from shared.database import (
     delete_streamer,
     get_battle_details,
@@ -137,7 +139,8 @@ class TestBattlePayloadHygiene(unittest.IsolatedAsyncioTestCase):
     async def test_miniapp_battle_endpoint_is_sanitized(self):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            res = await client.get(f"/api/miniapp/battles/{self.battle_id}")
+            with patch.object(config, "miniapp_enabled", True):
+                res = await client.get(f"/api/miniapp/battles/{self.battle_id}")
         self.assertEqual(res.status_code, 200)
         payload = res.json()
         self.assertNotIn("raw_data_json", payload)

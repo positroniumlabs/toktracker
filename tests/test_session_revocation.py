@@ -10,11 +10,10 @@ Vertrag (Working Tree):
 - Rollen-/Status-Änderungen greifen dadurch ohne Re-Login im Sinne von
   "alter Token wird abgelehnt, frisch ausgestellter Token trägt die neue Rolle".
 
-Test-Hygiene: Bumps schreiben bei Redis-Läufen auch in den Bus-Cache. Das
-Cleanup stellt deshalb IMMER die DB-Zeile wieder her und invalidiert zusätzlich
-den passenden Cache-Key über den konfigurierten Test-Bus – aber nur, wenn der
-Bus prozess-lokal (MemoryBus) ist oder explizit über TOKTRACKER_TEST_REDIS_URL
-für Tests freigegeben wurde. Eine produktive Redis-DB wird nie angefasst.
+Epoch-Speicher: MariaDB-authoritativ. ``get_*`` liest immer die Settings-Tabelle,
+``_bump_epoch`` erhöht atomar per ``INSERT ... ON DUPLICATE KEY UPDATE``; es gibt
+keinen Redis-Cache mehr. Test-Hygiene: Das Cleanup stellt deshalb ausschließlich
+die DB-Zeile in der Settings-Tabelle wieder her.
 """
 
 try:  # Testumgebung (isolierte DB/Secrets) vor App-Imports setzen
@@ -22,23 +21,16 @@ try:  # Testumgebung (isolierte DB/Secrets) vor App-Imports setzen
 except ImportError:  # pragma: no cover
     import _bootstrap  # noqa: F401
 
-import os
 import unittest
 import uuid
-from unittest.mock import patch
 
 from shared.api_deps import enrich_session_permissions, verify_session_token
 from shared.auth_store import admin_auth_manager
-from shared.bus import get_bus
-from shared.bus.memory_bus import MemoryBus
-from shared.config import config
 from shared.database import upsert_telegram_user_permission
 from shared.db._base import get_db
 from shared.session_revocation import (
     SESSION_EPOCH_KEY,
-    SESSION_EPOCH_REDIS_KEY,
     USER_SESSION_EPOCH_PREFIX,
-    USER_SESSION_EPOCH_REDIS_PREFIX,
     bump_session_epoch,
     bump_user_session_epoch,
     get_session_epoch,
@@ -67,48 +59,18 @@ def _set_epoch_row(key: str, value: int) -> None:
         )
 
 
-def _bus_is_test_local() -> bool:
-    """Darf der Bus-Cache angefasst werden? Niemals eine produktive Redis-DB.
-
-    Der Bootstrap erzwingt REDIS_URL=TOKTRACKER_TEST_REDIS_URL; der Bus-Singleton
-    ist daher entweder prozess-lokal (MemoryBus) oder der explizit für Tests
-    freigegebene Redis.
-    """
-    if isinstance(get_bus(), MemoryBus):
-        return True
-    return bool(os.environ.get("TOKTRACKER_TEST_REDIS_URL", "").strip())
-
-
-def _restore_epoch(db_key: str, redis_key: str, value: int) -> None:
-    """Stellt DB-Zeile wieder her und invalidiert den zugehörigen Bus-Cache.
-
-    Nach dem Löschen des Cache-Keys liest ``_get_epoch`` wieder aus der DB
-    (der CAS-Init mit erwartetem "" schlägt bei fehlendem Key auf beiden
-    Bussen fehl), sodass Folge-Tests deterministisch den DB-Stand sehen.
-    """
-    _set_epoch_row(db_key, value)
-    if not _bus_is_test_local():
-        return
-    try:
-        get_bus().delete_kv_sync(redis_key)
-    except Exception:
-        pass
-
-
 def _user_epoch_key(telegram_id: int) -> str:
     return f"{USER_SESSION_EPOCH_PREFIX}{int(telegram_id)}"
 
 
-def _user_epoch_redis_key(telegram_id: int) -> str:
-    return f"{USER_SESSION_EPOCH_REDIS_PREFIX}{int(telegram_id)}"
-
-
 def _restore_global_epoch(value: int) -> None:
-    _restore_epoch(SESSION_EPOCH_KEY, SESSION_EPOCH_REDIS_KEY, value)
+    """Stellt die globale Epoch-Zeile in der DB wieder her (einzige Hygiene)."""
+    _set_epoch_row(SESSION_EPOCH_KEY, value)
 
 
 def _restore_user_epoch(telegram_id: int, value: int) -> None:
-    _restore_epoch(_user_epoch_key(telegram_id), _user_epoch_redis_key(telegram_id), value)
+    """Stellt die Nutzer-Epoch-Zeile in der DB wieder her (einzige Hygiene)."""
+    _set_epoch_row(_user_epoch_key(telegram_id), value)
 
 
 class TestSessionRevocation(unittest.TestCase):
@@ -254,24 +216,14 @@ class TestSessionRevocation(unittest.TestCase):
         self.assertTrue(result["is_allowed"])
 
 
-class TestEpochRedisModeDeterminism(unittest.TestCase):
-    """Dieselben Epoch-Szenarien im Redis-Modus (has_redis=True).
+class TestEpochDbDeterminism(unittest.TestCase):
+    """Dieselben Epoch-Szenarien gegen den MariaDB-authoritativen Stand.
 
-    Ohne TOKTRACKER_TEST_REDIS_URL steht der prozess-lokale MemoryBus als
-    Redis-Ersatz zur Verfügung; mit gesetzter Test-URL läuft derselbe Code
-    gegen den konfigurierten Test-Redis (der Bus-Singleton wird vom Bootstrap
-    festgelegt und durch das Patchen von config.redis_url nicht ersetzt).
-    Jedes Szenario läuft zweimal hintereinander mit Cleanup dazwischen, um
-    Determinismus und Wiederholbarkeit zu beweisen.
+    Es gibt keinen Redis-Cache mehr: ``get_*`` liest immer die Settings-Tabelle
+    und ``bump_*`` erhöht atomar in der DB. Jedes Szenario läuft zweimal
+    hintereinander mit DB-Cleanup dazwischen, um Determinismus und
+    Wiederholbarkeit zu beweisen.
     """
-
-    def setUp(self):
-        # has_redis=True erzwingen; der Bus-Singleton bleibt der Test-Bus.
-        self._redis_patch = patch.object(config, "redis_url", "redis://epoch-test-mode")
-        self._redis_patch.start()
-
-    def tearDown(self):
-        self._redis_patch.stop()
 
     def _run_twice(self, scenario) -> None:
         for iteration in (1, 2):
@@ -336,7 +288,7 @@ class TestEpochRedisModeDeterminism(unittest.TestCase):
 
                 self.assertIsNone(admin_auth_manager.verify_session_token(token))
                 self.assertIsNone(admin_auth_manager.verify_session_token(delegated))
-                # Cache und DB müssen nach dem Bump übereinstimmen.
+                # Der DB-Stand ist nach dem Bump um genau eins erhöht.
                 self.assertEqual(get_session_epoch(), global_before + 1)
                 self.assertEqual(get_user_session_epoch(tg_id), user_before + 1)
             finally:

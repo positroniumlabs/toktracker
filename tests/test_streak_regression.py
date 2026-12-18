@@ -143,6 +143,229 @@ class TestStreakDeltaRegression(unittest.IsolatedAsyncioTestCase):
         self.worker._flush_expired_streaks()
         self.assertEqual(calls_after_retry, self.store.calls)
 
+    async def _commit_initial_five(self, group_id: str = "") -> None:
+        await self.worker._process_gift_event(
+            _gift_event(5, True, group_id=group_id, msg_id="old-5")
+        )
+        self.worker._flush_expired_streaks()
+        self.assertEqual(5, self.store.repeat_total)
+        self.assertFalse(self.worker._gift_event_queue)
+
+    async def _assert_reset_from_five_to_two(self, group_id: str = "") -> None:
+        await self._commit_initial_five(group_id)
+        await self.worker._process_gift_event(
+            _gift_event(1, True, group_id=group_id, msg_id="new-1")
+        )
+        pending = next(iter(self.worker._pending_streaks.values()))
+        self.assertEqual(1, pending.repeat_count)
+        self.assertEqual(0, pending.committed_repeat_count)
+
+        await self.worker._process_gift_event(
+            _gift_event(2, False, group_id=group_id, msg_id="new-2")
+        )
+
+        self.assertEqual([5, 2], [row["repeat_count"] for row in self.store.rows])
+        self.assertEqual(7, self.store.repeat_total)
+        self.assertFalse(self.worker._pending_streaks)
+        self.assertFalse(self.worker._gift_event_queue)
+        base_uids = {row["event_uid"].split(":delta:", 1)[0] for row in self.store.rows}
+        self.assertEqual(2, len(base_uids))
+
+    async def test_group_id_streak_reset_five_to_one_to_final_two(self) -> None:
+        await self._assert_reset_from_five_to_two("group-reset")
+
+    async def test_msg_id_streak_reset_five_to_one_to_final_two(self) -> None:
+        await self._assert_reset_from_five_to_two()
+
+    async def test_single_gift_after_committed_pending_is_retried_not_swallowed(self) -> None:
+        group_id = "group-single"
+        await self._commit_initial_five(group_id)
+        self.store.fail_next = True
+
+        await self.worker._process_gift_event(
+            _gift_event(1, False, group_id=group_id, msg_id="single-1")
+        )
+        self.assertEqual(5, self.store.repeat_total)
+        self.assertEqual(1, len(self.worker._gift_event_queue))
+        self.assertFalse(self.worker._pending_streaks)
+
+        self.worker._flush_expired_streaks()
+        self.assertEqual([5, 1], [row["repeat_count"] for row in self.store.rows])
+        self.assertEqual(6, self.store.repeat_total)
+        self.assertFalse(self.worker._gift_event_queue)
+
+    async def test_reset_waits_for_old_uncommitted_delta_after_db_failure(self) -> None:
+        group_id = "group-reset-retry"
+        await self._commit_initial_five(group_id)
+        await self.worker._process_gift_event(
+            _gift_event(8, True, group_id=group_id, msg_id="old-8")
+        )
+        old_pending = next(iter(self.worker._pending_streaks.values()))
+        self.assertEqual(5, old_pending.committed_repeat_count)
+        self.assertEqual(8, old_pending.repeat_count)
+
+        self.store.fail_next = True
+        await self.worker._process_gift_event(
+            _gift_event(1, True, group_id=group_id, msg_id="new-1")
+        )
+        self.assertEqual(5, self.store.repeat_total)
+        self.assertEqual(1, len(self.worker._gift_event_queue))
+        self.assertIs(old_pending, next(iter(self.worker._pending_streaks.values())))
+        self.assertEqual(5, old_pending.committed_repeat_count)
+        self.assertEqual(8, old_pending.repeat_count)
+
+        # Der Queue-Drain retry'ed den alten Rest unabhängig vom Timeout. Der neue
+        # Streak soll danach noch pending sein und nicht vor dem alten Rest committen.
+        self.worker.STREAK_TIMEOUT_SECONDS = 3600.0
+        self.worker._flush_expired_streaks()
+        self.assertEqual([5, 3], [row["repeat_count"] for row in self.store.rows])
+        self.assertEqual(8, self.store.repeat_total)
+        self.assertFalse(self.worker._gift_event_queue)
+        new_pending = next(iter(self.worker._pending_streaks.values()))
+        self.assertIsNot(old_pending, new_pending)
+        self.assertEqual(1, new_pending.repeat_count)
+        self.assertEqual(0, new_pending.committed_repeat_count)
+
+        await self.worker._process_gift_event(
+            _gift_event(2, False, group_id=group_id, msg_id="new-2")
+        )
+        self.assertEqual([5, 3, 2], [row["repeat_count"] for row in self.store.rows])
+        self.assertEqual(10, self.store.repeat_total)
+
+    async def test_reset_racing_with_timeout_flush_does_not_duplicate(self) -> None:
+        group_id = "group-reset-race"
+        await self._commit_initial_five(group_id)
+        await self.worker._process_gift_event(
+            _gift_event(8, True, group_id=group_id, msg_id="old-8")
+        )
+
+        reset_task = asyncio.create_task(
+            self.worker._process_gift_event(
+                _gift_event(1, True, group_id=group_id, msg_id="new-1")
+            )
+        )
+        flush_task = asyncio.create_task(
+            asyncio.to_thread(self.worker._flush_expired_streaks)
+        )
+        await asyncio.gather(reset_task, flush_task)
+        await self.worker._process_gift_event(
+            _gift_event(2, False, group_id=group_id, msg_id="new-2")
+        )
+        self.worker._flush_all_pending_streaks()
+
+        self.assertEqual(10, self.store.repeat_total)
+        event_uids = [row["event_uid"] for row in self.store.rows]
+        self.assertEqual(len(event_uids), len(set(event_uids)))
+        self.assertFalse(self.worker._gift_event_queue)
+        self.assertFalse(self.worker._pending_streaks)
+
+    async def _assert_duplicate_zero_delta_final(self, group_id: str = "") -> None:
+        await self.worker._process_gift_event(
+            _gift_event(8, True, group_id=group_id, msg_id="streak-8")
+        )
+        self.worker._flush_expired_streaks()
+        self.assertEqual(8, self.store.repeat_total)
+
+        # Die Final-msg_id darf sich von der letzten Streak-msg_id unterscheiden.
+        await self.worker._process_gift_event(
+            _gift_event(8, False, group_id=group_id, msg_id="final-8")
+        )
+        self.assertEqual(8, self.store.repeat_total)
+        self.assertFalse(self.worker._pending_streaks)
+
+        calls_after_final = self.store.calls
+        await self.worker._process_gift_event(
+            _gift_event(8, False, group_id=group_id, msg_id="final-8")
+        )
+        self.assertEqual(8, self.store.repeat_total)
+        self.assertEqual(calls_after_final, self.store.calls)
+        self.assertFalse(self.worker._gift_event_queue)
+
+    async def test_duplicate_zero_delta_final_group_id_is_deduped(self) -> None:
+        await self._assert_duplicate_zero_delta_final("group-final")
+
+    async def test_duplicate_zero_delta_final_msg_id_is_deduped(self) -> None:
+        await self._assert_duplicate_zero_delta_final()
+
+    async def test_duplicate_positive_delta_final_is_deduped(self) -> None:
+        await self.worker._process_gift_event(_gift_event(5, True, msg_id="old-5"))
+        self.worker._flush_expired_streaks()
+        await self.worker._process_gift_event(_gift_event(8, False, msg_id="final-8"))
+        self.assertEqual(8, self.store.repeat_total)
+
+        calls_after_final = self.store.calls
+        await self.worker._process_gift_event(_gift_event(8, False, msg_id="final-8"))
+        self.assertEqual(8, self.store.repeat_total)
+        self.assertEqual(calls_after_final, self.store.calls)
+
+    async def test_equal_count_group_id_distinguishes_new_group_from_duplicate(self) -> None:
+        await self.worker._process_gift_event(
+            _gift_event(1, True, group_id="group-a", msg_id="old-1")
+        )
+        self.worker._flush_expired_streaks()
+
+        # Gleiche Gruppe: gleiches Streak-/Final-Dedup trotz neuer msg_id.
+        await self.worker._process_gift_event(
+            _gift_event(1, False, group_id="group-a", msg_id="new-msg-same-group")
+        )
+        self.assertEqual(1, self.store.repeat_total)
+
+        # Neue Gruppe: eigenständiger Einzel-Gift mit gleichem repeat_count.
+        await self.worker._process_gift_event(
+            _gift_event(1, False, group_id="group-b", msg_id="new-msg-new-group")
+        )
+        self.assertEqual(2, self.store.repeat_total)
+        await self.worker._process_gift_event(
+            _gift_event(1, False, group_id="group-b", msg_id="new-msg-new-group")
+        )
+        self.assertEqual(2, self.store.repeat_total)
+
+    async def test_gift_queue_backpressure_releases_after_drain(self) -> None:
+        self.worker.GIFT_EVENT_QUEUE_MAX_SIZE = 1
+        self.worker.GIFT_EVENT_QUEUE_BACKPRESSURE_SECONDS = 0.01
+        with (
+            patch.object(self.worker, "_process_gift_meta_locked", return_value=False) as process_meta,
+            patch.object(self.worker, "_log") as log,
+        ):
+            await self.worker._process_gift_event(_gift_event(1, True, msg_id="queued-1"))
+            self.assertEqual(1, len(self.worker._gift_event_queue))
+
+            blocked = asyncio.create_task(
+                self.worker._process_gift_event(_gift_event(2, True, msg_id="queued-2"))
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(blocked.done())
+            self.assertEqual(1, len(self.worker._gift_event_queue))
+
+            process_meta.return_value = True
+            drain = asyncio.create_task(asyncio.to_thread(self.worker._drain_gift_event_queue))
+            await asyncio.wait_for(asyncio.gather(blocked, drain), timeout=1.0)
+
+        self.assertFalse(self.worker._gift_event_queue)
+        self.assertGreaterEqual(process_meta.call_count, 2)
+        messages = [call.args[1] for call in log.call_args_list]
+        self.assertTrue(any("Backpressure" in message for message in messages))
+
+    async def test_gift_queue_full_stop_drop_is_logged(self) -> None:
+        self.worker.GIFT_EVENT_QUEUE_MAX_SIZE = 1
+        self.worker.GIFT_EVENT_QUEUE_BACKPRESSURE_SECONDS = 0.01
+        with (
+            patch.object(self.worker, "_process_gift_meta_locked", return_value=False),
+            patch.object(self.worker, "_log") as log,
+        ):
+            await self.worker._process_gift_event(_gift_event(1, True, msg_id="queued-1"))
+            blocked = asyncio.create_task(
+                self.worker._process_gift_event(_gift_event(2, True, msg_id="queued-2"))
+            )
+            await asyncio.sleep(0.05)
+            self.worker._stop_event.set()
+            await asyncio.wait_for(blocked, timeout=1.0)
+
+        self.assertEqual(1, len(self.worker._gift_event_queue))
+        messages = [call.args[1] for call in log.call_args_list]
+        self.assertTrue(any("Backpressure" in message for message in messages))
+        self.assertTrue(any("verworfen" in message for message in messages))
+
 
 class _HangingBridge:
     open_timeout = 0.01

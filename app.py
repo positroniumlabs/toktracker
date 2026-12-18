@@ -688,7 +688,8 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     if is_miniapp:
         # Telegram Web bindet die Mini-App als Cross-Origin-Frame ein.
-        response.headers.pop("X-Frame-Options", None)
+        if "X-Frame-Options" in response.headers:
+            del response.headers["X-Frame-Options"]
     else:
         response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -1357,7 +1358,7 @@ async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequ
 def api_auth_telegram_poll(
     request: Request,
     challenge_id: str = Query(..., min_length=8, max_length=64),
-    client_token: str = Query(..., min_length=16, max_length=128),
+    client_token: str = Header(..., min_length=16, max_length=128, alias="X-Auth-Client-Token"),
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
     poll_res = admin_auth_manager.poll_challenge(challenge_id, client_token)
@@ -1423,6 +1424,7 @@ async def api_auth_telegram_verify(
     "/api/auth/telegram/widget",
     tags=["Admin Authentication"],
     summary="Verifiziert Authentifizierung über das offizielle Telegram Login Widget (OAuth Flow)",
+    dependencies=[Depends(_rate_limited("auth_telegram_widget", 20, AUTH_LIMIT_WINDOW))],
 )
 def api_auth_telegram_widget(
     request: Request,
@@ -1476,6 +1478,7 @@ def api_auth_telegram_widget(
 @app.get(
     "/api/auth/telegram/widget-callback",
     include_in_schema=False,
+    dependencies=[Depends(_rate_limited("auth_telegram_widget", 20, AUTH_LIMIT_WINDOW))],
 )
 def api_auth_telegram_widget_callback(request: Request):
     init_db()
@@ -2124,6 +2127,7 @@ async def api_miniapp_battle_detail(battle_id: int):
     "/api/miniapp/auth",
     tags=["Telegram Mini-App"],
     summary="Authentifiziert den Telegram-Nutzer anhand von WebApp initData (HMAC-SHA256)",
+    dependencies=[Depends(_rate_limited("miniapp_auth", 20, AUTH_LIMIT_WINDOW))],
 )
 def api_miniapp_auth(request: Request, payload: MiniAppAuthRequest, response: Response):
     init_db()

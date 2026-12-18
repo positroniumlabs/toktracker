@@ -341,7 +341,27 @@
     // 2. AUTHENTICATION & SESSION MANAGEMENT
     // =====================================================================
     async function initAuth() {
-        // Step A: Telegram Native WebApp initData
+        // Vorhandene Sessions zuerst verwenden. Telegram-initData ist ein
+        // Einmal-Authentifizierungsnachweis und darf nicht bei jedem Reload
+        // erneut verbraucht werden.
+        try {
+            const res = await fetch("api/miniapp/auth/status", {
+                headers: getAuthHeaders()
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.authenticated) {
+                    applyAuthState(data);
+                    authUser = { username: data.admin_label || "Nutzer" };
+                    updateAdminUI();
+                    updateRadarAuthUI();
+                    return;
+                }
+            }
+        } catch (err) {
+            console.warn("Session-Status nicht prüfbar:", err);
+        }
+
         if (tg && tg.initData) {
             try {
                 const res = await fetch("api/miniapp/auth", {
@@ -368,21 +388,7 @@
             }
         }
 
-        // Step B: Check stored session token / cookie status
-        try {
-            const res = await fetch("api/miniapp/auth/status", {
-                headers: getAuthHeaders()
-            });
-            if (res.ok) {
-                const data = await res.json();
-                applyAuthState(data);
-                authUser = { username: data.admin_label || "Nutzer" };
-            } else {
-                clearAuthState();
-            }
-        } catch (e) {
-            clearAuthState();
-        }
+        clearAuthState();
         updateAdminUI();
         updateRadarAuthUI();
     }
@@ -3171,6 +3177,7 @@
                     .map(role => `<option value="${role}" ${role === currentRole ? "selected" : ""}>${roleLabels[role]}</option>`)
                     .join("");
                 const badge = isAllowed ? roleLabels[currentRole] : "GESPERRT";
+                const ident = escapeHtml(String(u.telegram_id || u.username || ""));
 
                 html += `
                     <div class="ma-whitelist-item">
@@ -3179,10 +3186,10 @@
                             <div style="font-size: 9px; color: var(--text-muted);">${badge} · ID: ${u.telegram_id || '-'}</div>
                         </div>
                         <div class="ma-whitelist-actions">
-                            <select class="ma-whitelist-role" data-role-select="${u.id}" data-ident="${u.telegram_id || u.username}" data-allowed="${isAllowed ? 1 : 0}" style="font-size: 9px; padding: 2px 6px;">
+                            <select class="ma-whitelist-role" data-role-select="${u.id}" data-ident="${ident}" data-allowed="${isAllowed ? 1 : 0}" style="font-size: 9px; padding: 2px 6px;">
                                 ${roleOptions}
                             </select>
-                            <button type="button" class="ma-btn ${isAllowed ? 'ma-btn-danger' : 'ma-btn-primary'}" style="font-size: 9px; padding: 2px 6px;" data-toggle-allow="${u.id}" data-allowed="${isAllowed ? 0 : 1}" data-role="${currentRole}" data-ident="${u.telegram_id || u.username}">
+                            <button type="button" class="ma-btn ${isAllowed ? 'ma-btn-danger' : 'ma-btn-primary'}" style="font-size: 9px; padding: 2px 6px;" data-toggle-allow="${u.id}" data-allowed="${isAllowed ? 0 : 1}" data-role="${currentRole}" data-ident="${ident}">
                                 ${isAllowed ? 'Sperren' : 'Erlauben'}
                             </button>
                         </div>

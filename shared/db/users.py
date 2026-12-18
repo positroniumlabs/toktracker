@@ -33,13 +33,21 @@ from shared.permissions import (
 )
 
 
-def _bump_auth_epochs(telegram_id: Optional[int]) -> None:
+def _bump_auth_epochs(
+    telegram_id: Optional[int],
+    previous_telegram_id: Optional[int] = None,
+) -> None:
     # Lazy Import vermeidet einen Zyklus über shared.db.__init__.
     from shared.session_revocation import bump_session_epoch, bump_user_session_epoch
 
     bump_session_epoch()
-    if telegram_id is not None:
-        bump_user_session_epoch(int(telegram_id))
+    clean_ids = {
+        int(value)
+        for value in (telegram_id, previous_telegram_id)
+        if value is not None
+    }
+    for clean_id in sorted(clean_ids):
+        bump_user_session_epoch(clean_id)
 
 
 def list_telegram_users() -> List[Dict[str, Any]]:
@@ -107,8 +115,9 @@ def get_telegram_user_by_id(record_id: int) -> Optional[Dict[str, Any]]:
 
 def get_telegram_user_by_identifier(identifier: str | int) -> Optional[Dict[str, Any]]:
     """
-    Findet einen Telegram-Nutzer anhand von DB-ID, Telegram-ID, ``@username``,
-    ``id:123`` oder ``tg_123`` (Mini-App-Label).
+    Findet einen Nutzer anhand Telegram-ID, ``@username``, ``id:123`` oder
+    ``tg_123``. Numerische Werte sind ausschließlich Telegram-IDs; DB-Record-IDs
+    werden bewusst über ``get_telegram_user_by_id`` aufgelöst.
     """
     raw = str(identifier or "").strip()
     if not raw:
@@ -126,8 +135,8 @@ def get_telegram_user_by_identifier(identifier: str | int) -> Optional[Dict[str,
         if clean.lstrip("-").isdigit():
             numeric = int(clean)
             row = conn.execute(
-                "SELECT * FROM telegram_users WHERE telegram_id = ? OR id = ?",
-                (numeric, numeric),
+                "SELECT * FROM telegram_users WHERE telegram_id = ?",
+                (numeric,),
             ).fetchone()
         else:
             row = conn.execute(
@@ -254,6 +263,8 @@ def upsert_telegram_user_permission(
     now = datetime.now().isoformat(timespec="seconds")
     clean_ident = raw.lstrip("@").strip()
     is_numeric_id = clean_ident.lstrip("-").isdigit()
+    revoke_sessions = True
+    previous_telegram_id: Optional[int] = None
 
     with get_db() as conn:
         existing = None
@@ -263,14 +274,9 @@ def upsert_telegram_user_permission(
         if is_numeric_id:
             tg_id = int(clean_ident)
             existing = conn.execute(
-                "SELECT * FROM telegram_users WHERE telegram_id = ? OR id = ?",
-                (tg_id, tg_id),
+                "SELECT * FROM telegram_users WHERE telegram_id = ?",
+                (tg_id,),
             ).fetchone()
-            if not existing and uname:
-                existing = conn.execute(
-                    "SELECT * FROM telegram_users WHERE LOWER(username) = LOWER(?)",
-                    (uname,),
-                ).fetchone()
         else:
             uname = clean_ident.lower()
             existing = conn.execute(
@@ -284,10 +290,16 @@ def upsert_telegram_user_permission(
                 ).fetchone()
 
         if existing:
+            previous_telegram_id = existing.get("telegram_id")
             new_tg_id = tg_id if tg_id is not None else existing["telegram_id"]
             new_uname = uname if uname else existing["username"]
             new_fname = first_name if first_name is not None else existing["first_name"]
             new_note = note if note is not None else existing["note"]
+            revoke_sessions = (
+                new_tg_id != previous_telegram_id
+                or allowed_val != int(existing.get("is_allowed") or 0)
+                or clean_role != normalize_role(existing.get("role"))
+            )
             conn.execute(
                 """
                 UPDATE telegram_users
@@ -323,7 +335,8 @@ def upsert_telegram_user_permission(
         ).fetchone()
         result = dict(row)
 
-    _bump_auth_epochs(result.get("telegram_id"))
+    if revoke_sessions:
+        _bump_auth_epochs(result.get("telegram_id"), previous_telegram_id)
     return result
 
 

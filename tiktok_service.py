@@ -795,6 +795,8 @@ class _StopEvent(threading.Event):
 
 class StreamerWorker:
     STREAK_TIMEOUT_SECONDS = 12.0
+    GIFT_EVENT_QUEUE_MAX_SIZE = 1024
+    GIFT_EVENT_QUEUE_BACKPRESSURE_SECONDS = 0.1
 
     def __init__(
         self,
@@ -820,6 +822,9 @@ class StreamerWorker:
         self._gift_catalog_cache: Dict[int, Tuple[str, int, str]] = _global_gift_catalog_snapshot()
         self._pending_streaks: Dict[str, PendingStreak] = {}
         self._gift_event_queue: Deque[Tuple[Dict[str, Any], Optional[int]]] = deque()
+        # Finale Roh-UIDs bleiben bis zur nächsten Live-Session erhalten. Bewusst
+        # keine LRU-Eviction: Sonst wäre der Duplikatschutz nachträglich unsicher.
+        self._completed_final_uids: set[str] = set()
         self._streak_event_lock = asyncio.Lock()
         self._streak_commit_lock = threading.RLock()
         self._active_battle: Optional[Dict[str, Any]] = None
@@ -1727,6 +1732,7 @@ class StreamerWorker:
             if is_new_session:
                 self.diag.gifts_received_session = 0
                 self.diag.coins_received_session = 0
+                self._completed_final_uids.clear()
 
         await asyncio.to_thread(
             update_streamer_runtime_state,
@@ -2928,6 +2934,8 @@ class StreamerWorker:
             "streaking": streaking,
             "streak_key": streak_key,
             "event_uid": event_uid,
+            "identity_uid": event_uid,
+            "msg_id": msg_id,
         }
 
     def _update_pending_streak_locked(
@@ -2957,6 +2965,29 @@ class StreamerWorker:
         # läuft im Thread und teilt sich den Commit-Lock mit dem Watchdog.
         async with self._streak_event_lock:
             meta = self._extract_gift_metadata(event)
+            backpressure_logged = False
+            while True:
+                with self._lock:
+                    queue_size = len(self._gift_event_queue)
+                if queue_size < self.GIFT_EVENT_QUEUE_MAX_SIZE:
+                    break
+                if not backpressure_logged:
+                    self._log(
+                        "ERROR",
+                        f"Gift-Event-Queue voll ({queue_size}/{self.GIFT_EVENT_QUEUE_MAX_SIZE}); "
+                        f"Backpressure für {meta['gift_name']} x{meta['repeat_count']} aktiv.",
+                    )
+                    backpressure_logged = True
+                if self._stop_event.is_set():
+                    self._log(
+                        "ERROR",
+                        f"Gift-Event {meta['gift_name']} x{meta['repeat_count']} bei voller Queue "
+                        f"und Worker-Stopp verworfen (msg_id={meta['msg_id']}, "
+                        f"group_id={meta['group_id']}).",
+                    )
+                    return
+                await asyncio.sleep(self.GIFT_EVENT_QUEUE_BACKPRESSURE_SECONDS)
+
             now_iso = datetime.now().isoformat(timespec="seconds")
             with self._lock:
                 self.diag.last_event_at = now_iso
@@ -2988,8 +3019,13 @@ class StreamerWorker:
     ) -> bool:
         """Verarbeitet ein Event bei gehaltenem `_streak_commit_lock`."""
         streak_key = meta["streak_key"]
+        identity_uid = meta.get("identity_uid") or meta["event_uid"]
         with self._lock:
+            if not meta["streaking"] and identity_uid in self._completed_final_uids:
+                return True
             pending = self._pending_streaks.get(streak_key)
+            # Ohne eindeutige group_id ist Gleichstand mit neuer msg_id nicht sicher
+            # von einem verspäteten Final unterscheidbar; konservativ kein Reset.
             is_reset = pending is not None and meta["repeat_count"] < pending.repeat_count
             if pending is not None and not is_reset:
                 self._update_pending_streak_locked(pending, meta, session_id)
@@ -3041,6 +3077,7 @@ class StreamerWorker:
             if not self._commit_streak_safe(pending):
                 return False
             with self._lock:
+                self._completed_final_uids.add(identity_uid)
                 if (
                     self._pending_streaks.get(streak_key) is pending
                     and pending.committed_repeat_count >= pending.repeat_count
@@ -3072,6 +3109,9 @@ class StreamerWorker:
                 f"fehlgeschlagen; Event bleibt queued: {exc}",
             )
             return False
+        if meta.get("_streak_reset"):
+            with self._lock:
+                self._completed_final_uids.add(identity_uid)
         return True
 
     def _commit_gift(

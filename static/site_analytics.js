@@ -437,7 +437,7 @@
                     <td><span class="${badgeClass}">${escapeHtml(st.toUpperCase())}</span></td>
                     <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(c.client_info || "-")}</td>
                     <td style="color: #10b981; font-weight: 700;">${escapeHtml(c.admin_label || "-")}</td>
-                    <td>${escapeHtml(c.attempts || 0)}</td>
+                    <td>${escapeHtml(String(c.attempts ?? 0))}</td>
                     <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(created)}</td>
                     <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(expires)}</td>
                 </tr>

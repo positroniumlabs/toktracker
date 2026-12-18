@@ -935,17 +935,9 @@ class TelegramBotService:
         self,
         identifier_hint: Optional[str] = None,
         client_info: str = "Web-Browser",
-        challenge: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """
-        Erzeugt eine Login-Challenge und sendet den 6-stelligen Einmal-Code sowie
-        einen Inline-Freigabe-Button an die hinterlegten Admin-Telegram-Chats.
-
-        Mit `challenge` wird eine bereits im Redis-Store angelegte Challenge
-        wiederverwendet (Challenge-ID + Code), statt eine zweite anzulegen.
-        """
-        if challenge is None:
-            challenge = admin_auth_manager.create_challenge(client_info=client_info)
+        """Erzeugt eine Challenge und sendet OTP und Freigabe an die Admin-Chats."""
+        challenge = admin_auth_manager.create_challenge(client_info=client_info)
         cid = challenge["challenge_id"]
         code = challenge["code"]
 

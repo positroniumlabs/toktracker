@@ -230,14 +230,7 @@ def api_update_telegram_user_permissions(
             detail="Eigene Rechte können nicht geändert werden. Bitte einen anderen Admin verwenden.",
         )
 
-    if (
-        normalize_role(user_row.get("role")) == ROLE_ADMIN
-        and normalize_role(session_payload.get("role")) != ROLE_ADMIN
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Rechte von Administratoren dürfen nur Administratoren ändern.",
-        )
+    _assert_can_manage_target(session_payload, user_row)
 
     requested = set(payload.grants) | set(payload.denies)
     actor_permissions = session_permissions(session_payload)

@@ -18,6 +18,7 @@ import httpx
 from app import app
 from shared import access_gate
 from shared.auth_store import AdminAuthManager, admin_auth_manager
+from shared.config import config
 from shared.db.users import check_telegram_user_access, upsert_telegram_user_permission
 from shared.permissions import (
     PERM_ANALYTICS_VIEW,
@@ -243,7 +244,8 @@ class TestApiRoleMatrix(ApiRoleTestCase):
 
     async def test_miniapp_status_exposes_permissions(self):
         headers = self.headers(ROLE_MODERATOR)
-        res = await self.client.get("/api/miniapp/auth/status", headers=headers)
+        with patch.object(config, "miniapp_enabled", True):
+            res = await self.client.get("/api/miniapp/auth/status", headers=headers)
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["role"], ROLE_MODERATOR)

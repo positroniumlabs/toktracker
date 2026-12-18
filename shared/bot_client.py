@@ -74,19 +74,29 @@ class BotClient:
 
         # Der Bot erzeugt die Challenge in seinem eigenen Prozess. So landet
         # das Klartext-OTP weder in der RPC-Queue noch in der API-Antwort.
-        res = await self.bus.rpc_call(
-            RPC_BOT_QUEUE,
-            {
-                "action": "send_login_challenge",
-                "identifier_hint": identifier_hint,
-                "client_info": client_info,
-            },
-            timeout=3.5,
-        )
+        try:
+            res = await self.bus.rpc_call(
+                RPC_BOT_QUEUE,
+                {
+                    "action": "send_login_challenge",
+                    "identifier_hint": identifier_hint,
+                    "client_info": client_info,
+                },
+                timeout=3.5,
+            )
+        except Exception as exc:
+            logger.warning("Admin-Login-RPC nicht verfügbar: %s", exc)
+            res = {"ok": False, "error": "Bot-Bus nicht verfügbar"}
+        if not isinstance(res, dict):
+            res = {"ok": False, "error": "Ungültige Bot-Antwort"}
 
         cid = str(res.get("challenge_id") or "")
         client_token = str(res.get("client_token") or "")
-        if res.get("ok") and int(res.get("delivered_count") or 0) > 0 and cid and client_token:
+        try:
+            delivered = int(res.get("delivered_count") or 0)
+        except (TypeError, ValueError):
+            delivered = 0
+        if res.get("ok") and delivered > 0 and cid and client_token:
             res.pop("code", None)
             res["challenge_id"] = cid
             res["client_token"] = client_token

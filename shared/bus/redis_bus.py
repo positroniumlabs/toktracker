@@ -340,17 +340,16 @@ class RedisBus(BaseBus):
 
     # RPC
     async def rpc_call(self, queue: str, payload: Dict[str, Any], timeout: float = 3.5) -> Dict[str, Any]:
-        await self.connect()
-        assert self._async_client is not None
         req_id = secrets.token_hex(10)
         reply_queue = f"tt:rpc:reply:{req_id}"
         msg = dict(payload)
         msg["_reply_to"] = reply_queue
         msg["_req_id"] = req_id
 
-        await self._async_client.rpush(queue, json.dumps(msg, default=str))
-
         try:
+            await self.connect()
+            assert self._async_client is not None
+            await self._async_client.rpush(queue, json.dumps(msg, default=str))
             wait_timeout = max(1, int(math.ceil(timeout)))
             rpc_client = await self._get_rpc_client()
             item = await asyncio.wait_for(
@@ -365,10 +364,11 @@ class RedisBus(BaseBus):
         except Exception as exc:
             return {"ok": False, "error": f"RPC Fehler: {exc}"}
         finally:
-            try:
-                await self._async_client.delete(reply_queue)
-            except Exception:
-                pass
+            if self._async_client is not None:
+                try:
+                    await self._async_client.delete(reply_queue)
+                except Exception:
+                    pass
 
     async def rpc_listen(self, queue: str, handler: Callable[[Dict[str, Any]], Any]) -> None:
         client = await self._get_rpc_client()
