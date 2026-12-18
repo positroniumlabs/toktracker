@@ -1,7 +1,7 @@
 /* TT-INTELLIGENCE – Login / Telegram Gateway */
 
 .login-centered-container {
-    max-width: 520px;
+    max-width: 560px;
     margin: 48px auto 80px;
 }
 
@@ -23,6 +23,10 @@
     line-height: 1.5;
 }
 
+.status-banner.visible {
+    display: block;
+}
+
 .status-banner.error {
     border-left-color: var(--danger);
     background: var(--danger-soft);
@@ -41,6 +45,28 @@
     color: var(--info);
 }
 
+.login-method {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+}
+
+.login-method-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+}
+
+.login-method-header h3 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.login-method .section-hint {
+    margin: 0;
+}
+
 .login-widget-area {
     display: flex;
     flex-direction: column;
@@ -53,25 +79,78 @@
     text-align: center;
 }
 
-.login-centered-container summary {
+.login-config-warning {
+    padding: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+.login-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin: var(--space-5) 0;
     color: var(--muted);
     font-family: var(--mono);
     font-size: 11px;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
 }
 
-.login-centered-container summary:hover {
-    color: var(--text-strong);
+.login-divider::before,
+.login-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border-subtle);
 }
 
-.login-centered-container details[open] summary {
-    margin-bottom: 10px;
+.login-form {
+    display: grid;
+    gap: var(--space-3);
+}
+
+.login-form input {
+    width: 100%;
+}
+
+.login-form button {
+    justify-self: start;
+    min-width: 140px;
+}
+
+.login-legacy {
+    margin-top: var(--space-5);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border-subtle);
+}
+
+.login-legacy summary {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.login-legacy[open] summary {
+    margin-bottom: var(--space-3);
+}
+
+.login-legacy .section-hint {
+    margin-bottom: var(--space-3);
 }
 
 @media (max-width: 640px) {
     .login-centered-container {
         margin: 20px auto 40px;
         padding: 0 4px;
+    }
+
+    .login-method-header {
+        align-items: flex-start;
+        flex-direction: column;
     }
 }

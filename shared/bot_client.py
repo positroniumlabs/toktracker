@@ -43,7 +43,7 @@ class BotClient:
         return {
             "sdk_available": True,
             "state": "remote" if config.has_redis else "disabled",
-            "bot_username": "@toktracker_bot",
+            "bot_username": f"@{config.telegram_bot_username}" if config.telegram_bot_username else "",
             "has_token": bool(config.telegram_bot_token),
             "default_chat_id": config.telegram_chat_id,
             "access_mode": config.telegram_access_mode,

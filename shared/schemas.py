@@ -89,6 +89,15 @@ class SettingsUpdateRequest(BaseModel):
     )
 
 
+class PasswordLoginPayload(BaseModel):
+    username: Optional[str] = Field(
+        None,
+        max_length=64,
+        description="Lokaler Benutzername; leer nur für den deprecated ENV-Fallback",
+    )
+    password: str = Field(..., min_length=1, max_length=256, description="Passwort")
+
+
 class TelegramUserPermissionRequest(BaseModel):
     identifier: str = Field(
         ...,

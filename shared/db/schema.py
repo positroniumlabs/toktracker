@@ -410,6 +410,23 @@ def _init_schema() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS web_users (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                username VARCHAR(64) NOT NULL,
+                username_normalized VARCHAR(64) NOT NULL,
+                display_name VARCHAR(255) DEFAULT '',
+                password_hash VARCHAR(255) NOT NULL,
+                role VARCHAR(32) DEFAULT 'user',
+                is_allowed TINYINT DEFAULT 0,
+                created_at VARCHAR(64) NOT NULL,
+                updated_at VARCHAR(64) NOT NULL,
+                last_login_at VARCHAR(64) NULL,
+                UNIQUE KEY uq_web_users_username_normalized (username_normalized)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS tiktok_battles (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 streamer_id BIGINT NOT NULL,

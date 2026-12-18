@@ -144,6 +144,11 @@ def _telegram_user_permission_payload(user_row: Dict[str, Any]) -> Dict[str, Any
 def _session_user_id(payload: Optional[Dict[str, Any]]) -> Optional[int]:
     if not payload:
         return None
+    # Lokale Web-Konten dürfen nicht über ihren Namen mit einem Telegram-Konto
+    # verwechselt werden. Für die Telegram-Selbstverwaltung gibt es hier daher
+    # bewusst keine Record-ID.
+    if payload.get("web_user_id") is not None:
+        return None
     try:
         identifier = payload.get("telegram_id") or payload.get("sub")
         user_row = get_telegram_user_by_identifier(identifier) if identifier else None

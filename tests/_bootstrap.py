@@ -231,6 +231,7 @@ if not _ALREADY_BOOTSTRAPPED:
     os.environ["ADMIN_PASSWORD"] = ""
     os.environ["TIKTOK_API_KEY"] = "test-api-key"
     os.environ["TELEGRAM_BOT_TOKEN"] = ""
+    os.environ["TELEGRAM_BOT_USERNAME"] = ""
     os.environ["TELEGRAM_CHAT_ID"] = ""
     os.environ["TELEGRAM_ALLOWED_USERS"] = ""
     os.environ["TELEGRAM_ACCESS_MODE"] = "whitelist"

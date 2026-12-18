@@ -19,6 +19,7 @@ from shared.database import (
     get_settings,
     get_telegram_user_by_identifier,
     get_telegram_user_permission_overrides,
+    get_web_user_by_id,
 )
 from shared.permissions import (
     ALL_PERMISSIONS,
@@ -60,14 +61,37 @@ def extract_session_token(
 
 
 def enrich_session_permissions(payload: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Ergänzt die Session um persönliche Rechte-Overrides aus der Datenbank."""
+    """Ergänzt die Session um aktuelle Kontodaten und Rechte-Overrides."""
     if not payload:
         return payload
 
     grants: List[str] = []
     denies: List[str] = []
     telegram_id = payload.get("telegram_id")
-    if telegram_id is not None:
+    web_user_id = payload.get("web_user_id")
+
+    if web_user_id is not None:
+        # Lokale Konten haben bewusst keine Telegram-Identität und keine
+        # telegram_user_permissions-FK. Ihre Rolle und Sperre kommen aus web_users.
+        if telegram_id is not None:
+            payload["role"] = ROLE_VIEWER
+            payload["is_allowed"] = 0
+        else:
+            try:
+                user_row = get_web_user_by_id(int(web_user_id))
+                if user_row:
+                    payload["role"] = normalize_role(user_row.get("role"))
+                    payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
+                    payload["sub"] = user_row.get("username") or payload.get("sub")
+                    payload["auth_provider"] = "local"
+                else:
+                    payload["role"] = ROLE_VIEWER
+                    payload["is_allowed"] = 0
+            except Exception as exc:
+                logger.warning("Web-Kontodaten konnten nicht geladen werden; Session wird abgelehnt: %s", exc)
+                payload["role"] = ROLE_VIEWER
+                payload["is_allowed"] = 0
+    elif telegram_id is not None:
         try:
             # Nur die unveränderliche Telegram-ID verknüpft eine Session mit
             # DB-Rechten. Das Sub-Label delegierter OTP-Sessions wird niemals

@@ -11,6 +11,7 @@ from shared.db._base import get_db
 
 SESSION_EPOCH_KEY = "auth_session_epoch"
 USER_SESSION_EPOCH_PREFIX = "auth_session_epoch:"
+WEB_USER_SESSION_EPOCH_PREFIX = "auth_session_epoch:web:"
 
 
 def _read_db_epoch(key: str) -> int:
@@ -64,3 +65,17 @@ def get_user_session_epoch(telegram_id: int) -> int:
 
 def bump_user_session_epoch(telegram_id: int) -> int:
     return _bump_epoch(_user_epoch_key(telegram_id))
+
+
+def _web_user_epoch_key(web_user_id: int) -> str:
+    return f"{WEB_USER_SESSION_EPOCH_PREFIX}{int(web_user_id)}"
+
+
+def get_web_user_session_epoch(web_user_id: int) -> int:
+    """Liest die eigene Revocation-Epoche eines lokalen Web-Kontos."""
+    return _read_db_epoch(_web_user_epoch_key(web_user_id))
+
+
+def bump_web_user_session_epoch(web_user_id: int) -> int:
+    """Invalidiert ausschliesslich die Sessions eines lokalen Web-Kontos."""
+    return _bump_epoch(_web_user_epoch_key(web_user_id))

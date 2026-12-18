@@ -207,6 +207,9 @@ class AppConfig:
 
     # Telegram Bot Konfiguration & Zugriffskontrolle
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    # Expliziter Username fuer das Login-Widget. Echte Bot-Telemetrie darf
+    # weiterhin als Fallback dienen, aber niemals ein hartcodierter Platzhalter.
+    telegram_bot_username: str = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
     telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     # Zugriffsmodus: "whitelist" oder "public"
     telegram_access_mode: str = os.getenv("TELEGRAM_ACCESS_MODE", "whitelist").strip().lower()

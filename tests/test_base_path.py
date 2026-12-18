@@ -27,8 +27,14 @@ class TestBasePathDeployment(unittest.IsolatedAsyncioTestCase):
         self.client = httpx.AsyncClient(transport=self.transport, base_url="http://testserver")
         self.base_path_patch = patch.object(config, "app_base_path", "/track")
         self.base_path_patch.start()
+        self.telegram_username_patch = patch.object(config, "telegram_bot_username", "test_bot")
+        self.telegram_username_patch.start()
+        self.telegram_token_patch = patch.object(config, "telegram_bot_token", "test-token")
+        self.telegram_token_patch.start()
 
     async def asyncTearDown(self):
+        self.telegram_token_patch.stop()
+        self.telegram_username_patch.stop()
         self.base_path_patch.stop()
         await self.client.aclose()
 

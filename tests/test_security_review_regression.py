@@ -192,6 +192,16 @@ class TestWidgetAuthReplay(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn("bereits verwendet", error2 or "")
 
+    def test_auth_date_older_than_ten_minutes_is_rejected(self):
+        data = _widget_auth_data(
+            _unique_telegram_id(),
+            _unique_username("sr_expired"),
+            auth_date=int(time.time()) - admin_auth_manager.TELEGRAM_AUTH_TTL_SECONDS - 1,
+        )
+        ok, error, _identifier = admin_auth_manager.verify_telegram_auth(dict(data))
+        self.assertFalse(ok)
+        self.assertIn("abgelaufen", error or "")
+
     def test_tampered_signature_does_not_consume_replay_budget(self):
         # Eine ungültige Signatur darf den Replay-Zähler nicht verbrauchen:
         # der echte Nachweis muss danach noch genau einmal akzeptiert werden.

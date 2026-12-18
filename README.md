@@ -106,7 +106,8 @@ Alle Variablen liegen in `.env` (siehe [`.env.example`](./.env.example)). Die wi
 | `SESSION_SECRET` | Signatur der Admin-Sessions (min. 32 Zeichen, Pflicht in Produktion) |
 | `TIKTOK_API_KEY` | Einzelner API-Key (Legacy) für externe Skripte (`X-API-Key`-Header) |
 | `TIKTOK_API_KEYS` | Mehrere benannte API-Keys (`name:key,name2:key2`), hat Vorrang vor `TIKTOK_API_KEY` (siehe [docs/api-keys.md](./docs/api-keys.md)) |
-| `ADMIN_PASSWORD` | Optionaler Notfall-Login, falls Telegram nicht erreichbar ist |
+| `ADMIN_PASSWORD` | Deprecated Migration-Fallback ohne Benutzername; nach der Migration entfernen |
+| `TELEGRAM_BOT_USERNAME` | Username desselben Bots für das Telegram-Login-Widget (ohne `@`) |
 | `MYSQL_*` | Verbindung zur MariaDB/MySQL-Datenbank (einzige Engine) |
 | `REDIS_URL` | Aktiviert Bus, Leases und verteilte Rate-Limits |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_ALLOWED_USERS` | Bot und Whitelist |
@@ -133,6 +134,40 @@ Alle Variablen liegen in `.env` (siehe [`.env.example`](./.env.example)). Die wi
 | `TIKTOK_SIGN_COOLDOWN_SECONDS` | Mindest-Cooldown nach einem Sign-API-429, global über Redis (Default: `60`) |
 | `TIKTOK_SESSION_GRACE_SECONDS` | Kurze Offline-Meldungen beenden die Stream-Session erst nach dieser Grace-Period (Default: `90`) |
 | `LIVE_ALERT_MIN_OFFLINE_MINUTES` | Mindest-Offline-Zeit, bevor ein neuer Stream einen Telegram-Live-Alert auslöst (Default: `30`) |
+
+### Web-Login
+
+Lokale Konten werden in `web_users` gespeichert; Passwörter werden ausschließlich
+als Argon2id-Hash abgelegt. Den ersten Administrator legst du interaktiv an:
+
+```bash
+python3 bootstrap_web_user.py --username admin
+```
+
+Für die einmalige Übernahme des bisherigen ENV-Passworts:
+
+```bash
+python3 bootstrap_web_user.py --username admin --migrate-admin-password
+```
+
+Verwaltung ohne direktem SQL-Zugriff:
+
+```bash
+python3 bootstrap_web_user.py --list
+python3 bootstrap_web_user.py --username admin --block
+python3 bootstrap_web_user.py --username admin --unblock
+python3 bootstrap_web_user.py --username admin --role viewer --update-role
+python3 bootstrap_web_user.py --username admin --delete
+```
+
+Solange `ADMIN_PASSWORD` gesetzt ist, bleibt zusätzlich ein getrennter
+Notfall-Login auf `/login` sichtbar. Nach der Migration sollte die Variable
+entfernt werden.
+
+Für Telegram OAuth müssen `TELEGRAM_BOT_TOKEN` und `TELEGRAM_BOT_USERNAME`
+denselben Bot beschreiben. In BotFather ist außerdem die öffentliche Domain
+des Dashboards zu hinterlegen. Die Whitelist autorisiert weiterhin nur
+numerische Telegram-IDs, keine Benutzernamen.
 
 ### Betrieb unter einem Unterpfad
 

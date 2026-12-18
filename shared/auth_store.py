@@ -14,7 +14,11 @@ from shared.config import config
 from shared.contracts import PREFIX_AUTH_CHALLENGE
 from shared.database import list_telegram_users
 from shared.permissions import ROLE_ADMIN, ROLE_VIEWER, is_valid_role, normalize_role
-from shared.session_revocation import get_session_epoch, get_user_session_epoch
+from shared.session_revocation import (
+    get_session_epoch,
+    get_user_session_epoch,
+    get_web_user_session_epoch,
+)
 
 logger = logging.getLogger("toktracker.auth")
 
@@ -29,6 +33,7 @@ class AdminAuthManager:
     SESSION_TTL_SECONDS = 86400 * 7
     SESSION_TTL_GATED_SECONDS = 86400
     DELEGATED_SESSION_TTL_SECONDS = 3600
+    TELEGRAM_AUTH_TTL_SECONDS = 600
     MAX_CODE_ATTEMPTS = 5
 
     def __init__(self) -> None:
@@ -276,9 +281,16 @@ class AdminAuthManager:
             return "env_admin"
         return None
 
-    def _consume_auth_replay(self, purpose: str, value: str, auth_date: int, now: int) -> bool:
+    def _consume_auth_replay(
+        self,
+        purpose: str,
+        value: str,
+        auth_date: int,
+        now: int,
+        ttl_seconds: int = 86400,
+    ) -> bool:
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
-        ttl = max(1, 86400 - max(0, now - auth_date))
+        ttl = max(1, ttl_seconds - max(0, now - auth_date))
         try:
             hits = self.bus.incr_kv_sync(f"tt:auth:{purpose}_replay:{digest}", ttl=ttl)
         except Exception as exc:
@@ -297,8 +309,8 @@ class AdminAuthManager:
             return False, "Ungültiges auth_date Format", None
 
         now = int(time.time())
-        if (now - auth_date) > 86400 or (auth_date - now) > 300:
-            return False, "Login-Sitzung abgelaufen (älter als 24 Stunden)", None
+        if (now - auth_date) > self.TELEGRAM_AUTH_TTL_SECONDS or (auth_date - now) > 300:
+            return False, "Login-Sitzung abgelaufen (älter als 10 Minuten)", None
 
         token = (config.telegram_bot_token or "").strip()
         if not token:
@@ -326,7 +338,13 @@ class AdminAuthManager:
             return False, "Ungültige kryptografische Signatur", None
 
         replay_value = f"{data_check_string}\n{received_hash}"
-        if not self._consume_auth_replay("telegram_widget", replay_value, auth_date, now):
+        if not self._consume_auth_replay(
+            "telegram_widget",
+            replay_value,
+            auth_date,
+            now,
+            ttl_seconds=self.TELEGRAM_AUTH_TTL_SECONDS,
+        ):
             return False, "Login-Sitzung wurde bereits verwendet oder ist nicht mehr prüfbar", None
 
         telegram_id = auth_data.get("id")
@@ -343,8 +361,11 @@ class AdminAuthManager:
         role: str = ROLE_ADMIN,
         is_allowed: bool = True,
         telegram_id: Optional[int] = None,
+        web_user_id: Optional[int] = None,
     ) -> str:
         clean_role = normalize_role(role) if is_valid_role(role) else ROLE_VIEWER
+        if telegram_id is not None and web_user_id is not None:
+            raise ValueError("Eine Session kann nicht gleichzeitig Telegram- und Web-Identität tragen.")
         clean_telegram_id: Optional[int] = None
         if telegram_id is not None:
             try:
@@ -352,12 +373,17 @@ class AdminAuthManager:
             except (TypeError, ValueError):
                 pass
 
+        clean_web_user_id: Optional[int] = None
+        if web_user_id is not None:
+            try:
+                clean_web_user_id = int(web_user_id)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("web_user_id muss numerisch sein.") from exc
+        if clean_web_user_id is not None and clean_web_user_id <= 0:
+            raise ValueError("web_user_id muss positiv sein.")
         now = int(time.time())
-        ttl = (
-            self.session_ttl_seconds()
-            if clean_telegram_id is not None
-            else self.DELEGATED_SESSION_TTL_SECONDS
-        )
+        has_user_identity = clean_telegram_id is not None or clean_web_user_id is not None
+        ttl = self.session_ttl_seconds() if has_user_identity else self.DELEGATED_SESSION_TTL_SECONDS
         payload = {
             "sub": admin_label,
             "role": clean_role,
@@ -365,8 +391,16 @@ class AdminAuthManager:
             "iat": now,
             "exp": now + ttl,
             "nonce": secrets.token_hex(8),
+            "auth_provider": (
+                "local" if clean_web_user_id is not None
+                else "telegram" if clean_telegram_id is not None
+                else "delegated"
+            ),
         }
-        if clean_telegram_id is not None:
+        if clean_web_user_id is not None:
+            payload["web_user_id"] = clean_web_user_id
+            payload["web_user_epoch"] = get_web_user_session_epoch(clean_web_user_id)
+        elif clean_telegram_id is not None:
             payload["telegram_id"] = clean_telegram_id
             payload["user_epoch"] = get_user_session_epoch(clean_telegram_id)
         else:
@@ -397,7 +431,15 @@ class AdminAuthManager:
             payload = json.loads(raw_bytes.decode("utf-8"))
             if int(payload.get("exp", 0)) <= int(time.time()):
                 return None
-            if payload.get("telegram_id") is not None:
+            if payload.get("web_user_id") is not None:
+                if payload.get("telegram_id") is not None:
+                    return None
+                web_user_id = int(payload["web_user_id"])
+                if web_user_id <= 0:
+                    return None
+                if int(payload.get("web_user_epoch", -1)) != get_web_user_session_epoch(web_user_id):
+                    return None
+            elif payload.get("telegram_id") is not None:
                 telegram_id = int(payload["telegram_id"])
                 if int(payload.get("user_epoch", -1)) != get_user_session_epoch(telegram_id):
                     return None

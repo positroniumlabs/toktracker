@@ -77,9 +77,11 @@
                 <div class="announcement-text" id="pubBannerText">{{ (public_banner.text if public_banner else '') or 'Schalte erweiterte Analysen wie Chat-Intelligence, Streamer-Vergleiche und das Spender-Radar frei. Kontaktiere unseren Telegram-Bot für eine Freischaltung!' }}</div>
             </div>
             <div class="announcement-action">
-                <a id="pubBannerBtn" class="btn-link primary sm" href="{{ (public_banner.btn_url if (public_banner and public_banner.btn_url) else '') or ('https://t.me/' + telegram_bot_username.lstrip('@')) }}" target="_blank" rel="noopener">
-                    <span id="pubBannerBtnText">{{ (public_banner.btn_text if (public_banner and public_banner.btn_text) else '') or 'Whitelist anfragen ↗' }}</span>
+                {% if public_banner and public_banner.btn_url %}
+                <a id="pubBannerBtn" class="btn-link primary sm" href="{{ public_banner.btn_url }}" target="_blank" rel="noopener">
+                    <span id="pubBannerBtnText">{{ (public_banner.btn_text if public_banner.btn_text else '') or 'Whitelist anfragen ↗' }}</span>
                 </a>
+                {% endif %}
                 <button type="button" id="btnDismissPubBanner" class="btn-dismiss-banner" title="Banner in dieser Sitzung schließen">✕</button>
             </div>
         </div>

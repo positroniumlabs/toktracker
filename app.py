@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from config import config
 from database import (
+    authenticate_web_user,
     build_streamer_bot_report,
     check_telegram_user_access,
     create_streamer_group,
@@ -78,6 +79,7 @@ from schemas import (
     GiftCreateRequest,
     MiniAppAuthRequest,
     MiniAppVerifyCodeRequest,
+    PasswordLoginPayload,
     StreamerCreateRequest,
     StreamerGroupCreateRequest,
     StreamerGroupMembersRequest,
@@ -206,10 +208,6 @@ class TelegramWidgetAuthPayload(BaseModel):
     photo_url: Optional[str] = Field(None, description="Profilbild URL")
     auth_date: int = Field(..., description="Unix Timestamp der Authentifizierung")
     hash: str = Field(..., description="Kryptografische Signatur von Telegram")
-
-
-class PasswordLoginPayload(BaseModel):
-    password: str = Field(..., description="Admin-Passwort")
 
 
 @asynccontextmanager
@@ -571,7 +569,7 @@ async def access_gate_middleware(request: Request, call_next):
                 token = authorization[7:].strip()
 
         allowed = session_grants_access(
-            await asyncio.to_thread(admin_auth_manager.verify_session_token, token)
+            await asyncio.to_thread(verify_session_token, token)
         )
 
         if not allowed:
@@ -772,6 +770,7 @@ def _identity_from_session(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return {
             "authenticated": False,
             "auth_type": None,
+            "auth_provider": None,
             "is_admin": False,
             "is_whitelisted": False,
             "role": None,
@@ -785,6 +784,7 @@ def _identity_from_session(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "authenticated": True,
         "auth_type": "session",
+        "auth_provider": payload.get("auth_provider") or ("telegram" if payload.get("telegram_id") is not None else "delegated"),
         "is_admin": role == ROLE_ADMIN and not blocked,
         "is_whitelisted": role in (ROLE_USER, ROLE_MODERATOR, ROLE_ADMIN) and not blocked,
         "role": role,
@@ -792,6 +792,13 @@ def _identity_from_session(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "admin_label": payload.get("sub", "admin"),
         "exp": payload.get("exp"),
     }
+
+
+def _telegram_bot_username(tg_diag: Dict[str, Any]) -> str:
+    """Liefert einen echten konfigurierten bzw. von getMe gemeldeten Bot-Namen."""
+    configured = str(config.telegram_bot_username or "").strip().lstrip("@")
+    diagnostic = str(tg_diag.get("bot_username") or "").strip().lstrip("@")
+    return configured or diagnostic
 
 
 def _login_url(error: Optional[str] = None, next_url: Optional[str] = None) -> str:
@@ -813,19 +820,21 @@ def _set_admin_session_cookie(
     role: str = ROLE_ADMIN,
     is_allowed: bool = True,
     telegram_id: Optional[int] = None,
+    web_user_id: Optional[int] = None,
 ) -> None:
     session_token = token or admin_auth_manager.create_session_token(
         admin_label=admin_label,
         role=role,
         is_allowed=is_allowed,
         telegram_id=telegram_id,
+        web_user_id=web_user_id,
     )
     response.set_cookie(
         key=AdminAuthManager.COOKIE_NAME,
         value=session_token,
         max_age=(
             admin_auth_manager.session_ttl_seconds()
-            if telegram_id is not None
+            if telegram_id is not None or web_user_id is not None
             else AdminAuthManager.DELEGATED_SESSION_TTL_SECONDS
         ),
         httponly=True,
@@ -881,7 +890,7 @@ def start_page(request: Request):
         return public_panel(request)
 
     tg_diag = telegram_bot_service.get_diagnostics()
-    bot_uname = (tg_diag.get("bot_username") or "").lstrip("@")
+    bot_uname = _telegram_bot_username(tg_diag)
     return templates.TemplateResponse(
         request=request,
         name="landing.html",
@@ -902,10 +911,10 @@ def public_panel(request: Request):
     """
     init_db()
     tg_diag = telegram_bot_service.get_diagnostics()
-    bot_uname = (tg_diag.get("bot_username") or "toktrackeragent").lstrip("@")
+    bot_uname = _telegram_bot_username(tg_diag)
     settings = get_settings()
     banner_btn_url = (settings.get("public_banner_btn_url") or "").strip()
-    if not banner_btn_url:
+    if not banner_btn_url and bot_uname:
         banner_btn_url = f"https://t.me/{bot_uname}"
 
     public_banner = {
@@ -950,11 +959,12 @@ async def miniapp_page(request: Request):
         return RedirectResponse(url=_login_url(next_url="/public"), status_code=302)
 
     tg_diag = telegram_bot_service.get_diagnostics()
+    bot_username = _telegram_bot_username(tg_diag)
     return templates.TemplateResponse(
         request=request,
         name="miniapp.html",
         context={
-            "telegram_bot_username": tg_diag.get("bot_username") or "",
+            "telegram_bot_username": f"@{bot_username}" if bot_username else "",
             "telegram_state": tg_diag.get("state") or "offline",
             "webapp_url": config.telegram_webapp_url or "",
         },
@@ -982,9 +992,7 @@ async def admin_login_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
 ):
-    """
-    Login-Seite (/login) für die Telegram-basierte Admin-Authentifizierung.
-    """
+    """Login-Seite (/login) für Telegram- und lokale Web-Konten."""
     next_value = request.query_params.get("next")
     session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if session_payload:
@@ -994,14 +1002,16 @@ async def admin_login_page(
         )
 
     tg_diag = telegram_bot_service.get_diagnostics()
-    bot_username = (tg_diag.get("bot_username") or "toktrackeragent").lstrip("@")
+    bot_username = _telegram_bot_username(tg_diag)
     return templates.TemplateResponse(
         request=request,
         name="login.html",
         context={
             "telegram_bot_username": bot_username,
+            "telegram_oauth_configured": bool(config.telegram_bot_token and bot_username),
             "telegram_state": tg_diag.get("state") or "offline",
             "has_admin_password": bool(config.admin_password),
+            "local_login_enabled": True,
             "error_message": request.query_params.get("error", ""),
             "next_url": _safe_next_path(next_value) or "",
         },
@@ -1522,10 +1532,33 @@ def api_auth_telegram_widget_callback(request: Request):
     return resp
 
 
+def _record_web_login_audit(
+    request: Request,
+    username: str,
+    status: str,
+    web_user_id: Optional[int] = None,
+) -> None:
+    """Schreibt Login-Metadaten ohne Passwort in die vorhandene Audit-Tabelle."""
+    try:
+        client_ip = _extract_client_ip(request)
+        ip_hash = hashlib.sha256(
+            f"{client_ip}:{config.session_secret}".encode("utf-8")
+        ).hexdigest()[:20]
+        record_bot_session(
+            session_type="web_login",
+            username=username[:190],
+            client_ip_hash=ip_hash,
+            status=status,
+            details_json=json.dumps({"provider": "local", "web_user_id": web_user_id}),
+        )
+    except Exception as exc:
+        logger.warning("Web-Login-Audit konnte nicht geschrieben werden: %s", exc)
+
+
 @app.post(
     "/api/auth/password",
     tags=["Admin Authentication"],
-    summary="Notfall-Login mit konfiguriertem Admin-Passwort",
+    summary="Login mit lokalem Benutzernamen und Passwort oder deprecated ENV-Fallback",
     dependencies=[Depends(_rate_limited("auth_password", 5, AUTH_LIMIT_WINDOW))],
 )
 async def api_auth_password(
@@ -1533,18 +1566,83 @@ async def api_auth_password(
     payload: PasswordLoginPayload,
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
-    clean_pwd = payload.password.strip()
+    clean_username = (payload.username or "").strip()
+    clean_pwd = payload.password
+
+    if clean_username:
+        account_key = clean_username.casefold()
+        account_limit = await check_rate_limit(
+            "auth_password_account",
+            account_key,
+            10,
+            AUTH_LIMIT_WINDOW,
+            fail_closed=True,
+        )
+        if not account_limit.allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Zu viele Login-Versuche für dieses Konto. Bitte später erneut versuchen.",
+                headers={"Retry-After": str(account_limit.retry_after or AUTH_LIMIT_WINDOW)},
+            )
+
+        try:
+            await asyncio.to_thread(init_db)
+            user = await asyncio.to_thread(authenticate_web_user, clean_username, clean_pwd)
+        except Exception as exc:
+            logger.warning("Lokaler Login konnte nicht geprüft werden: %s", exc)
+            raise HTTPException(status_code=503, detail="Login ist vorübergehend nicht verfügbar.") from exc
+
+        if not user:
+            await asyncio.to_thread(_record_web_login_audit, request, account_key, "failed")
+            raise HTTPException(status_code=401, detail="Benutzername oder Passwort ungültig.")
+
+        if is_blocked(user.get("is_allowed")):
+            await asyncio.to_thread(
+                _record_web_login_audit,
+                request,
+                account_key,
+                "blocked",
+                int(user["id"]),
+            )
+            raise HTTPException(status_code=403, detail="Dieses Konto ist nicht freigeschaltet.")
+
+        role = normalize_role(user.get("role"))
+        admin_label = str(user.get("username") or clean_username)
+        web_user_id = int(user["id"])
+        await reset_rate_limit("auth_password", _extract_client_ip(request))
+        await reset_rate_limit("auth_password_account", account_key)
+        await asyncio.to_thread(_record_web_login_audit, request, account_key, "success", web_user_id)
+        resp = JSONResponse(
+            content={
+                "ok": True,
+                "admin": admin_label,
+                "role": role,
+                "auth_provider": "local",
+                "redirect": _resolve_post_login_redirect(next_url, role),
+            }
+        )
+        _set_admin_session_cookie(
+            resp,
+            admin_label=admin_label,
+            request=request,
+            role=role,
+            is_allowed=True,
+            web_user_id=web_user_id,
+        )
+        return resp
+
+    # Deprecated Migration-Fallback: Nur ohne Benutzername und nur mit
+    # ausdrücklichem ADMIN_PASSWORD bleibt der alte Notfall-Login möglich.
     admin_label = await asyncio.to_thread(admin_auth_manager.verify_admin_password, clean_pwd)
     if not admin_label:
-        raise HTTPException(
-            status_code=401,
-            detail="Ungültiges Admin-Passwort.",
-        )
+        raise HTTPException(status_code=401, detail="Benutzername oder Passwort ungültig.")
     await reset_rate_limit("auth_password", _extract_client_ip(request))
     resp = JSONResponse(
         content={
             "ok": True,
             "admin": admin_label,
+            "role": ROLE_ADMIN,
+            "auth_provider": "delegated",
             "redirect": _resolve_post_login_redirect(next_url, ROLE_ADMIN),
         }
     )
@@ -1631,9 +1729,9 @@ def api_public_overview(period: str = Query("24h", description="all | today | 24
 
     cfg = raw.get("settings") or {}
     tg_diag = telegram_bot_service.get_diagnostics()
-    bot_uname = (tg_diag.get("bot_username") or "toktrackeragent").lstrip("@")
+    bot_uname = _telegram_bot_username(tg_diag)
     banner_btn_url = (cfg.get("public_banner_btn_url") or "").strip()
-    if not banner_btn_url:
+    if not banner_btn_url and bot_uname:
         banner_btn_url = f"https://t.me/{bot_uname}"
 
     return {
