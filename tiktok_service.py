@@ -819,7 +819,9 @@ class StreamerWorker:
         self._client: Optional[Any] = None
         self._gift_catalog_cache: Dict[int, Tuple[str, int, str]] = _global_gift_catalog_snapshot()
         self._pending_streaks: Dict[str, PendingStreak] = {}
-        self._streak_commit_lock = threading.Lock()
+        self._gift_event_queue: Deque[Tuple[Dict[str, Any], Optional[int]]] = deque()
+        self._streak_event_lock = asyncio.Lock()
+        self._streak_commit_lock = threading.RLock()
         self._active_battle: Optional[Dict[str, Any]] = None
         self._owner_user_id: str = ""
         self._last_finished_battle_id: str = ""
@@ -2951,24 +2953,47 @@ class StreamerWorker:
         ps.updated_at = time.monotonic()
 
     async def _process_gift_event(self, event: Any) -> None:
-        meta = self._extract_gift_metadata(event)
-        now_iso = datetime.now().isoformat(timespec="seconds")
+        # Die Async-Lock erhält die Event-Reihenfolge; die synchrone Verarbeitung
+        # läuft im Thread und teilt sich den Commit-Lock mit dem Watchdog.
+        async with self._streak_event_lock:
+            meta = self._extract_gift_metadata(event)
+            now_iso = datetime.now().isoformat(timespec="seconds")
+            with self._lock:
+                self.diag.last_event_at = now_iso
+                if meta["room_fan_tickets"] > 0:
+                    self.diag.room_fan_tickets = max(
+                        self.diag.room_fan_tickets, meta["room_fan_tickets"]
+                    )
+                session_id = self.diag.session_id
+                self._gift_event_queue.append((meta, session_id))
+            await asyncio.to_thread(self._drain_gift_event_queue)
 
-        with self._lock:
-            self.diag.last_event_at = now_iso
-            if meta["room_fan_tickets"] > 0:
-                self.diag.room_fan_tickets = max(
-                    self.diag.room_fan_tickets, meta["room_fan_tickets"]
-                )
-            session_id = self.diag.session_id
+    def _drain_gift_event_queue(self) -> bool:
+        """Verarbeitet Events in Reihenfolge; bei DB-Fehler bleibt das Head-Event queued."""
+        with self._streak_commit_lock:
+            while True:
+                with self._lock:
+                    if not self._gift_event_queue:
+                        return True
+                    meta, session_id = self._gift_event_queue[0]
+                if not self._process_gift_meta_locked(meta, session_id):
+                    return False
+                with self._lock:
+                    self._gift_event_queue.popleft()
 
+    def _process_gift_meta_locked(
+        self,
+        meta: Dict[str, Any],
+        session_id: Optional[int],
+    ) -> bool:
+        """Verarbeitet ein Event bei gehaltenem `_streak_commit_lock`."""
         streak_key = meta["streak_key"]
-
         with self._lock:
             pending = self._pending_streaks.get(streak_key)
-            if pending is not None:
+            is_reset = pending is not None and meta["repeat_count"] < pending.repeat_count
+            if pending is not None and not is_reset:
                 self._update_pending_streak_locked(pending, meta, session_id)
-            elif meta["streaking"]:
+            elif pending is None and meta["streaking"]:
                 pending = PendingStreak(
                     streamer_id=self.streamer_id,
                     session_id=session_id,
@@ -2989,39 +3014,65 @@ class StreamerWorker:
                 )
                 self._pending_streaks[streak_key] = pending
 
+        if is_reset:
+            assert pending is not None
+            if not meta.get("_streak_reset"):
+                raw_uid = f"{pending.event_uid}:reset:{pending.repeat_count}:{meta['event_uid']}"
+                meta["event_uid"] = hashlib.sha1(raw_uid.encode("utf-8")).hexdigest()
+                meta["_streak_reset"] = True
+            # Ein Reset darf den alten Stand niemals überschreiben, bevor dessen
+            # restliches Delta erfolgreich committed wurde.
+            if not self._commit_streak_safe(pending):
+                return False
+            with self._lock:
+                if self._pending_streaks.get(streak_key) is not pending:
+                    return False
+                if pending.committed_repeat_count < pending.repeat_count:
+                    return False
+                self._pending_streaks.pop(streak_key, None)
+            # Dasselbe queued Event wird jetzt als eigenständiger neuer Streak
+            # verarbeitet. Bei einem Fehler bleibt es für den nächsten Drain erhalten.
+            return self._process_gift_meta_locked(meta, session_id)
+
         if meta["streaking"]:
-            return
+            return True
 
         if pending is not None:
-            if await asyncio.to_thread(self._commit_streak_safe, pending):
-                with self._lock:
-                    if (
-                        self._pending_streaks.get(streak_key) is pending
-                        and pending.committed_repeat_count >= pending.repeat_count
-                    ):
-                        self._pending_streaks.pop(streak_key, None)
-            return
+            if not self._commit_streak_safe(pending):
+                return False
+            with self._lock:
+                if (
+                    self._pending_streaks.get(streak_key) is pending
+                    and pending.committed_repeat_count >= pending.repeat_count
+                ):
+                    self._pending_streaks.pop(streak_key, None)
+            return True
 
-        # DB-Commit aus dem Worker-Loop auslagern: Bei Geschenk-Bursts (Battles)
-        # wuerde der Sync-Roundtrip den Loop blockieren und die WebSocket-Pings
-        # verspaeten -> Stall-Watchdog erzeugt Reconnect-Churn.
-        await asyncio.to_thread(
-            self._commit_gift,
-            session_id=session_id,
-            sender_user_id=meta["sender_user_id"],
-            sender_username=meta["sender_username"],
-            sender_nickname=meta["sender_nickname"],
-            is_super_fan=meta["is_super_fan"],
-            gift_id=meta["gift_id"],
-            gift_name=meta["gift_name"],
-            gift_icon_url=meta["gift_icon_url"],
-            diamond_count=meta["diamond_count"],
-            repeat_count=meta["repeat_count"],
-            combo_count=meta["combo_count"],
-            group_id=meta["group_id"],
-            room_fan_tickets=meta["room_fan_tickets"],
-            event_uid=meta["event_uid"],
-        )
+        try:
+            self._commit_gift(
+                session_id=session_id,
+                sender_user_id=meta["sender_user_id"],
+                sender_username=meta["sender_username"],
+                sender_nickname=meta["sender_nickname"],
+                is_super_fan=meta["is_super_fan"],
+                gift_id=meta["gift_id"],
+                gift_name=meta["gift_name"],
+                gift_icon_url=meta["gift_icon_url"],
+                diamond_count=meta["diamond_count"],
+                repeat_count=meta["repeat_count"],
+                combo_count=meta["combo_count"],
+                group_id=meta["group_id"],
+                room_fan_tickets=meta["room_fan_tickets"],
+                event_uid=meta["event_uid"],
+            )
+        except Exception as exc:
+            self._log(
+                "ERROR",
+                f"Gift-Commit für {meta['gift_name']} von @{meta['sender_username']} "
+                f"fehlgeschlagen; Event bleibt queued: {exc}",
+            )
+            return False
+        return True
 
     def _commit_gift(
         self,
@@ -3122,33 +3173,39 @@ class StreamerWorker:
             return True
 
     def _flush_expired_streaks(self) -> None:
-        now = time.monotonic()
-        with self._lock:
-            expired = [
-                ps
-                for ps in self._pending_streaks.values()
-                if ps.repeat_count > ps.committed_repeat_count
-                and (now - ps.updated_at) >= self.STREAK_TIMEOUT_SECONDS
-            ]
+        with self._streak_commit_lock:
+            if not self._drain_gift_event_queue():
+                return
+            now = time.monotonic()
+            with self._lock:
+                expired = [
+                    ps
+                    for ps in self._pending_streaks.values()
+                    if ps.repeat_count > ps.committed_repeat_count
+                    and (now - ps.updated_at) >= self.STREAK_TIMEOUT_SECONDS
+                ]
 
-        # Pending bleibt nach dem Timeout erhalten, damit ein späterer kumulativer
-        # Repeat-Stand nur sein Delta committed. Null-Deltas werden im Commit übersprungen.
-        for ps in expired:
-            self._commit_streak_safe(ps)
+            # Pending bleibt nach dem Timeout erhalten, damit ein späterer kumulativer
+            # Repeat-Stand nur sein Delta committed. Null-Deltas werden übersprungen.
+            for ps in expired:
+                self._commit_streak_safe(ps)
 
     def _flush_all_pending_streaks(self) -> None:
-        with self._lock:
-            pending = list(self._pending_streaks.items())
-
-        for key, ps in pending:
-            if not self._commit_streak_safe(ps):
-                continue
+        with self._streak_commit_lock:
+            if not self._drain_gift_event_queue():
+                return
             with self._lock:
-                if (
-                    self._pending_streaks.get(key) is ps
-                    and ps.committed_repeat_count >= ps.repeat_count
-                ):
-                    self._pending_streaks.pop(key, None)
+                pending = list(self._pending_streaks.items())
+
+            for key, ps in pending:
+                if not self._commit_streak_safe(ps):
+                    continue
+                with self._lock:
+                    if (
+                        self._pending_streaks.get(key) is ps
+                        and ps.committed_repeat_count >= ps.repeat_count
+                    ):
+                        self._pending_streaks.pop(key, None)
 
     def _process_comment_event(self, event: Any) -> None:
         user = getattr(event, "user", None)
