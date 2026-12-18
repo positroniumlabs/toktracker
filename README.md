@@ -191,17 +191,31 @@ Verwendung ungültig. Bei einem Versandfehler zeigt `/access` den Status und
 erlaubt einen Retry mit einem neuen Link. Für die externe Setup-URL sollte
 `APP_PUBLIC_URL` gesetzt sein; alternativ wird `TELEGRAM_WEBAPP_URL` ausgewertet.
 
-### Betrieb unter einem Unterpfad
+### Produktionsdomain & optionaler Unterpfad
 
-Für `https://positronium.dev/track` ist im Compose-Stack ein schlanker
-Gateway (`positronium-track`, Config: [`nginx/positronium-track.conf`](./nginx/positronium-track.conf))
-enthalten. Er bekommt von nginx-proxy den Pfad `/track` und setzt
-`X-Forwarded-Prefix: /track`. Die App entfernt den Präfix intern wieder, sodass
-alle Routen unverändert funktionieren. Voraussetzung:
+Die Produktion läuft unter `https://track.positronium.dev` ohne URL-Prefix:
 
-- `APP_BASE_PATH=/track` in der App-Umgebung
-- DNS von `positronium.dev` zeigt auf den Server
-- Ports 80/443 sind für Let's Encrypt erreichbar
+```dotenv
+DOMAIN_NAME=track.positronium.dev
+APP_BASE_PATH=
+APP_PUBLIC_URL=https://track.positronium.dev
+TELEGRAM_WEBAPP_URL=https://track.positronium.dev/public
+```
+
+`DOMAIN_NAME` steuert in Compose auch `VIRTUAL_HOST` und `LETSENCRYPT_HOST`.
+DNS für die Subdomain muss auf den Server zeigen; Ports 80/443 werden für
+Let's Encrypt benötigt. In BotFather muss die Domain des Telegram-Login-Widgets
+ebenfalls auf `track.positronium.dev` umgestellt werden.
+
+Der bisherige Dienst `positronium-track` ist nur noch ein Legacy-Redirect:
+`https://positronium.dev/track/...` wird per HTTP 308 auf die neue Subdomain
+umgeleitet, einschließlich Pfad und Querystring. Die Datei liegt unter
+[`nginx/positronium-track.conf`](./nginx/positronium-track.conf).
+
+Für eine andere Installation unter einem Unterpfad bleibt `APP_BASE_PATH`
+über `.env` konfigurierbar. Der Reverse-Proxy muss dann denselben Prefix als
+`X-Forwarded-Prefix` senden; die Compose-Datei überschreibt den Wert nicht
+mehr fest.
 
 ### Ingest-Robustheit & Runbook
 

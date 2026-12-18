@@ -296,6 +296,7 @@ class TestAccountRequestApi(unittest.IsolatedAsyncioTestCase):
 
         setup_page = await self.client.get(f"/account/setup?token={setup_token}")
         self.assertEqual(setup_page.status_code, 200)
+        self.assertEqual(setup_page.headers.get("referrer-policy"), "no-referrer")
         self.assertIn('id="formAccountSetup"', setup_page.text)
         setup = await self.client.post(
             "/api/account/setup",
@@ -324,6 +325,17 @@ class TestAccountRequestApi(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(login.status_code, 200, login.text)
         self.assertIn(AdminAuthManager.COOKIE_NAME, login.cookies)
+
+    async def test_account_request_page_supports_base_path(self):
+        with patch.object(config, "app_base_path", "/track"):
+            res = await self.client.get(
+                "/track/account/request",
+                headers={"X-Forwarded-Prefix": "/track"},
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIn('<base href="/track/"', res.text)
+        self.assertIn('href="static/account.css', res.text)
+        self.assertNotIn('href="/track/track/', res.text)
 
     async def test_failed_notification_is_visible_and_retry_uses_new_token(self):
         username, telegram_username, created = await self._create_via_api("notify")
