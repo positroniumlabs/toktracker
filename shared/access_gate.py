@@ -28,6 +28,8 @@ EXEMPT_PATHS = frozenset({
     # Seiten
     "/login",
     "/logout",
+    "/account/request",
+    "/account/setup",
     "/miniapp",
     "/app",
     "/webapp",
@@ -44,6 +46,12 @@ EXEMPT_PATHS = frozenset({
     "/api/auth/telegram/poll",
     "/api/auth/telegram/widget",
     "/api/auth/telegram/widget-callback",
+    # Öffentliche Kontoanträge und Passwort-Setup (Admin-Aktionen bleiben
+    # zusätzlich über require_permission(users.manage) geschützt).
+    "/api/account-requests",
+    "/api/v1/account-requests",
+    "/api/account/setup",
+    "/api/v1/account/setup",
     # Mini-App-Login (Telegram initData / OTP)
     "/api/miniapp/auth",
     "/api/miniapp/auth/status",

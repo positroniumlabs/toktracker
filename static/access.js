@@ -10,6 +10,7 @@
 
     var state = {
         users: [],
+        accountRequests: [],
         accessMode: "whitelist",
         permissionUserId: null,
         permissionData: null,
@@ -207,6 +208,96 @@
             .join("");
     }
 
+    var ACCOUNT_STATUS_LABELS = {
+        awaiting_telegram: "TELEGRAM OFFEN",
+        pending: "PRÜFUNG OFFEN",
+        approved: "SETUP OFFEN",
+        completed: "AKTIVIERT",
+        rejected: "ABLEHNT",
+    };
+
+    var NOTIFICATION_LABELS = {
+        not_required: "–",
+        pending: "VERSAND OFFEN",
+        sent: "GESENDET",
+        failed: "FEHLER",
+        cancelled: "–",
+    };
+
+    function renderAccountRequests() {
+        var tbody = el("accountRequestsBody");
+        var meta = el("accountRequestsMeta");
+        var rows = state.accountRequests || [];
+        if (meta) meta.textContent = rows.length + " Einträge";
+        if (!tbody) return;
+        if (!rows.length) {
+            tbody.innerHTML = '<tr><td colspan="6" class="access-empty">Keine Web-Kontoanträge.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = rows.map(function (row) {
+            var id = parseInt(row.id, 10);
+            var status = String(row.status || "unknown");
+            var role = String(row.role || "user");
+            var submitted = row.telegram_username_submitted
+                ? "@" + row.telegram_username_submitted
+                : "–";
+            var verified = row.telegram_username
+                ? "@" + row.telegram_username
+                : (row.telegram_id ? "ID " + row.telegram_id : "noch nicht verknüpft");
+            var mismatch = parseInt(row.identity_mismatch, 10) === 1
+                ? '<br><span class="status-tag polling">USERNAME ABWEICHEND</span>'
+                : "";
+            var message = row.message
+                ? '<br><span class="mono muted">' + esc(row.message) + "</span>"
+                : "";
+            var roleCell = status === "pending"
+                ? '<select class="sm" data-account-role="' + id + '" aria-label="Rolle für Kontoantrag">' +
+                    roleOptions(role) + "</select>"
+                : esc(ROLE_LABELS[row.role] || row.role || "–");
+            var notificationStatus = String(row.notification_status || "not_required");
+            var notification = esc(NOTIFICATION_LABELS[notificationStatus] || notificationStatus);
+            var attempts = parseInt(row.notification_attempts, 10) || 0;
+            var notificationCell = notification +
+                (attempts ? '<br><span class="mono muted">' + attempts + " Versuche</span>" : "") +
+                (row.notification_error
+                    ? '<br><span class="mono muted">' + esc(row.notification_error) + "</span>"
+                    : "");
+            var actions = [];
+            if (status === "pending") {
+                actions.push(
+                    '<button type="button" class="sm primary" data-account-action="approve" data-id="' + id + '">Freigeben</button>'
+                );
+            }
+            if (status === "approved") {
+                actions.push(
+                    '<button type="button" class="sm" data-account-action="notify" data-id="' + id + '">Erneut senden</button>'
+                );
+            }
+            if (["awaiting_telegram", "pending", "approved"].indexOf(status) !== -1) {
+                actions.push(
+                    '<button type="button" class="sm danger" data-account-action="reject" data-id="' + id + '">Ablehnen</button>'
+                );
+            }
+            return (
+                "<tr>" +
+                "<td><strong>" + esc(row.username) + "</strong>" + message + "</td>" +
+                "<td><strong>" + esc(verified) + "</strong>" + mismatch +
+                    '<br><span class="mono muted">Antrag: ' + esc(submitted) + "</span></td>" +
+                '<td><span class="status-tag">' + esc(ACCOUNT_STATUS_LABELS[status] || status) + "</span></td>" +
+                "<td>" + roleCell + "</td>" +
+                "<td>" + notificationCell + "</td>" +
+                '<td><div class="action-group">' + actions.join("") + "</div></td>" +
+                "</tr>"
+            );
+        }).join("");
+    }
+
+    async function loadAccountRequests() {
+        var data = await fetchJSON("api/v1/account-requests");
+        state.accountRequests = data.requests || [];
+        renderAccountRequests();
+    }
+
     function renderCounters(parts) {
         var adminCount = state.users.filter(function (u) {
             return parseInt(u.is_allowed, 10) === 1 && u.role === "admin";
@@ -236,6 +327,7 @@
         renderPending(parts.pending);
         renderAllowed(parts.allowed);
         renderBlocked(parts.blocked);
+        renderAccountRequests();
         var stamp = el("accessLastUpdate");
         if (stamp) stamp.textContent = new Date().toLocaleTimeString("de-DE");
     }
@@ -245,6 +337,11 @@
         state.users = data.users || [];
         state.accessMode = data.access_mode || "whitelist";
         render();
+        try {
+            await loadAccountRequests();
+        } catch (err) {
+            showToast("Kontoanträge konnten nicht geladen werden: " + err.message, true);
+        }
         if (el("apiKeysBody")) {
             await loadApiKeys();
         }
@@ -573,6 +670,56 @@
             try {
                 await updateUser(target.getAttribute("data-ident"), 1, target.value);
                 showToast("Rolle aktualisiert.");
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        document.addEventListener("click", async function (event) {
+            var button = event.target && event.target.closest
+                ? event.target.closest("button[data-account-action]")
+                : null;
+            if (!button) return;
+            var action = button.getAttribute("data-account-action");
+            var id = button.getAttribute("data-id");
+            try {
+                var result = null;
+                if (action === "approve") {
+                    var row = button.closest("tr");
+                    var select = row ? row.querySelector("[data-account-role]") : null;
+                    result = await fetchJSON(
+                        "api/v1/account-requests/" + encodeURIComponent(id) + "/approve",
+                        {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ role: select ? select.value : "user" }),
+                        }
+                    );
+                } else if (action === "reject") {
+                    if (!window.confirm("Diesen Web-Kontoantrag wirklich ablehnen?")) return;
+                    await fetchJSON(
+                        "api/v1/account-requests/" + encodeURIComponent(id) + "/reject",
+                        { method: "POST" }
+                    );
+                } else if (action === "notify") {
+                    result = await fetchJSON(
+                        "api/v1/account-requests/" + encodeURIComponent(id) + "/notify",
+                        { method: "POST" }
+                    );
+                } else {
+                    return;
+                }
+                await load();
+                if (result && result.notification) {
+                    showToast(
+                        result.notification.sent
+                            ? "Setup-Link per Telegram gesendet."
+                            : "Aktion gespeichert, Telegram-Versand bitte prüfen.",
+                        !result.notification.sent
+                    );
+                } else {
+                    showToast("Kontoantrag aktualisiert.");
+                }
             } catch (err) {
                 showToast(err.message, true);
             }

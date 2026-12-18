@@ -29,6 +29,7 @@ from database import (
     create_streamer_group,
     delete_streamer,
     delete_streamer_group,
+    get_account_setup_context,
     get_analytics_data,
     get_api_analytics_overview,
     get_battle_details,
@@ -67,6 +68,7 @@ from database import (
     upsert_streamer,
 )
 from routers.access import router as access_router
+from routers.account_requests import router as account_requests_router
 from routers.alerts import router as alerts_router
 from routers.api_keys import router as api_keys_router
 from routers.collages import router as collages_router
@@ -414,6 +416,10 @@ async def track_page_views_middleware(request: Request, call_next):
     duration_ms = (time.time() - start_time) * 1000.0
 
     path = request.url.path
+    # Kontoanträge und Einmal-Links sind sicherheitsrelevant und werden
+    # bewusst weder als Page-View noch als API-Call mit Query/Referrer gespeichert.
+    if path.startswith(("/account/", "/api/account", "/api/v1/account")):
+        return response
     if request.method == "GET" and not path.startswith((
         "/static", "/pictures", "/api", "/docs", "/openapi", "/redoc", "/favicon.ico"
     )):
@@ -516,6 +522,7 @@ async def track_page_views_middleware(request: Request, call_next):
                 if q_str:
                     q_str = re.sub(r'(api_key=[^&]{3})[^&]+', r'\1***', q_str)
                     q_str = re.sub(r'(password=[^&]{2})[^&]+', r'\1***', q_str)
+                    q_str = re.sub(r'(token=[^&]{3})[^&]+', r'\1***', q_str)
 
                 # record_api_call puffert nur noch (Queue), der Hintergrund-
                 # Writer schreibt die Einträge gebündelt in die DB.
@@ -708,7 +715,9 @@ async def security_headers_middleware(request: Request, call_next):
     )
     if _request_is_https(request):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-    if request.url.path.startswith(("/api/auth", "/api/miniapp/auth")):
+    if request.url.path.startswith(
+        ("/api/auth", "/api/miniapp/auth", "/api/account", "/api/v1/account", "/account/")
+    ):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
@@ -1016,6 +1025,58 @@ async def admin_login_page(
             "next_url": _safe_next_path(next_value) or "",
         },
     )
+
+
+@ui_route("/account/request", response_class=HTMLResponse, include_in_schema=False)
+def account_request_page(request: Request):
+    """Öffentlicher Antrag für ein lokales Web-Konto."""
+    bot_username = str(config.telegram_bot_username or "").strip().lstrip("@")
+    response = templates.TemplateResponse(
+        request=request,
+        name="account_request.html",
+        context={
+            "telegram_bot_username": bot_username,
+            "telegram_configured": bool(config.telegram_bot_token and bot_username),
+        },
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+@ui_route("/account/setup", response_class=HTMLResponse, include_in_schema=False)
+def account_setup_page(request: Request):
+    """Passwort-Setup über einen einmaligen, kurzlebigen Link."""
+    token = (request.query_params.get("token") or "").strip()
+    setup_context: Optional[Dict[str, Any]] = None
+    setup_error = ""
+    if token:
+        try:
+            init_db()
+            setup_context = get_account_setup_context(token)
+        except ValueError as exc:
+            setup_error = str(exc)
+        except Exception as exc:
+            logger.warning("Setup-Kontext konnte nicht geladen werden: %s", type(exc).__name__)
+            setup_error = "Der Einmal-Link ist vorübergehend nicht verfügbar."
+    else:
+        setup_error = "Der Einmal-Link ist ungültig oder unvollständig."
+
+    response = templates.TemplateResponse(
+        request=request,
+        name="account_setup.html",
+        context={
+            "setup_username": (setup_context or {}).get("username", ""),
+            "setup_expires_at": (setup_context or {}).get("expires_at", ""),
+            "setup_error": setup_error,
+            "setup_valid": setup_context is not None,
+        },
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 
 def _is_same_origin_request(request: Request) -> bool:
@@ -3362,6 +3423,7 @@ async def api_record_gift(payload: GiftCreateRequest):
 # Die Router werden erst hier registriert, damit die Reihenfolge der übrigen
 # Routen unverändert bleibt und die Middlewares weiterhin global greifen.
 
+app.include_router(account_requests_router)
 app.include_router(revenue_router)
 app.include_router(exports_router)
 app.include_router(system_router)

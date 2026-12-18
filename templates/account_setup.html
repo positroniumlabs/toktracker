@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "partials/app_header.html" import app_header with context %}
+
+{% block title %}{{ brand_name }} – Passwort-Setup{% endblock %}
+
+{% block head %}
+    <link rel="stylesheet" href="static/account.css?v=1.0.0" />
+{% endblock %}
+
+{% block content %}
+{% call app_header('PASSWORT-SETUP', 'EINMAL-LINK · LOKALES WEB-KONTO', 'public', './', '') %}
+    <span class="pill">NUR EINMAL GÜLTIG</span>
+{% endcall %}
+
+<main class="container">
+    <div class="account-centered">
+        <section class="box account-card">
+            <div class="box-header">
+                <div>
+                    <h2>Passwort festlegen</h2>
+                    <div class="section-hint">
+                        Dieser Schritt aktiviert das freigegebene Konto. Der Link kann nur
+                        einmal verwendet werden und läuft nach kurzer Zeit ab.
+                    </div>
+                </div>
+                <span class="brand-mode-tag public">SETUP</span>
+            </div>
+
+            <div id="accountStatus" class="account-status{% if setup_error %} visible error{% endif %}" role="status" aria-live="polite">
+                {{ setup_error or "" }}
+            </div>
+
+            {% if setup_valid %}
+            <div class="account-meta">
+                <span>Konto: <strong>{{ setup_username }}</strong></span>
+                {% if setup_expires_at %}<span>Gültig bis: <strong>{{ setup_expires_at }}</strong></span>{% endif %}
+            </div>
+            <form id="formAccountSetup" class="account-form">
+                <div class="field-group">
+                    <label for="inputSetupPassword">Neues Passwort</label>
+                    <input
+                        type="password"
+                        id="inputSetupPassword"
+                        name="password"
+                        minlength="12"
+                        maxlength="256"
+                        autocomplete="new-password"
+                        required
+                    />
+                </div>
+                <div class="field-group">
+                    <label for="inputSetupPasswordConfirm">Passwort wiederholen</label>
+                    <input
+                        type="password"
+                        id="inputSetupPasswordConfirm"
+                        name="password_confirm"
+                        minlength="12"
+                        maxlength="256"
+                        autocomplete="new-password"
+                        required
+                    />
+                </div>
+                <p class="section-hint">Mindestens 12 Zeichen. Verwende ein einzigartiges Passwort.</p>
+                <button type="submit" class="primary" id="btnAccountSetup">Passwort setzen und Konto aktivieren</button>
+            </form>
+            {% else %}
+            <div class="account-config-warning">
+                Der Link ist ungültig, abgelaufen oder wurde bereits verwendet.
+                Bitte fordere bei einem Administrator einen neuen Link an.
+            </div>
+            {% endif %}
+
+            <section id="accountSetupSuccess" class="account-next account-success" hidden>
+                <h3>Konto aktiviert</h3>
+                <p class="section-hint">
+                    Das Passwort wurde sicher gespeichert. Du kannst dich jetzt mit deinem
+                    Benutzernamen und dem neuen Passwort anmelden.
+                </p>
+                <a id="accountLoginLink" class="primary account-link" href="login">Zum Login</a>
+            </section>
+
+            <p class="account-back"><a href="account/request">Neuen Kontoantrag stellen</a></p>
+        </section>
+    </div>
+</main>
+
+{% include "partials/footer.html" %}
+{% endblock %}
+
+{% block scripts %}
+<script src="static/account.js?v=1.0.0"></script>
+{% endblock %}

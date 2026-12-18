@@ -98,6 +98,58 @@ class PasswordLoginPayload(BaseModel):
     password: str = Field(..., min_length=1, max_length=256, description="Passwort")
 
 
+class AccountRequestCreatePayload(BaseModel):
+    username: str = Field(
+        ...,
+        min_length=3,
+        max_length=64,
+        description="Gewünschter lokaler Benutzername",
+    )
+    telegram_username: str = Field(
+        ...,
+        min_length=5,
+        max_length=191,
+        description="Telegram-Benutzername mit oder ohne @",
+    )
+    message: Optional[str] = Field(
+        None,
+        max_length=2000,
+        description="Optionale Nachricht an die Administratoren",
+    )
+    website: Optional[str] = Field(
+        None,
+        max_length=255,
+        description="Honeypot-Feld; darf von Browsern nicht ausgefüllt werden",
+    )
+
+
+class AccountSetupPayload(BaseModel):
+    token: str = Field(..., min_length=16, max_length=128, description="Einmal-Setup-Token")
+    password: str = Field(..., min_length=12, max_length=256, description="Neues Passwort")
+    password_confirm: str = Field(
+        ...,
+        min_length=12,
+        max_length=256,
+        description="Wiederholung des neuen Passworts",
+    )
+
+
+class AccountRequestApprovalPayload(BaseModel):
+    role: str = Field(
+        "user",
+        description="Rolle, die nach dem erfolgreichen Passwort-Setup aktiv wird",
+    )
+
+    @field_validator("role")
+    @classmethod
+    def _validate_role(cls, value: str) -> str:
+        if not is_valid_role(value):
+            raise ValueError(
+                "Ungültige Rolle. Erlaubt sind: viewer, user, moderator, admin."
+            )
+        return normalize_role(value)
+
+
 class TelegramUserPermissionRequest(BaseModel):
     identifier: str = Field(
         ...,

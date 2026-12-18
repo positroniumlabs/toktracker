@@ -4,7 +4,7 @@
 {% block title %}{{ brand_name }} – Zugriff, Whitelist &amp; Rollen{% endblock %}
 
 {% block head %}
-    <link rel="stylesheet" href="static/access.css?v=2.2.0" />
+    <link rel="stylesheet" href="static/access.css?v=2.3.0" />
 {% endblock %}
 
 {% block content %}
@@ -141,6 +141,36 @@
         </div>
     </section>
     {% endif %}
+
+    <section class="box" id="accountRequestsBox">
+        <div class="box-header">
+            <div>
+                <h2>Web-Kontoanträge</h2>
+                <div class="section-hint">
+                    Diese Anträge sind vom Telegram-Whitelist getrennt. Bis zum Passwort-Setup
+                    über den privaten Einmal-Link besteht kein Login und kein Bot-Zugang.
+                </div>
+            </div>
+            <span class="mono muted" id="accountRequestsMeta">0 Einträge</span>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Web-Benutzername</th>
+                        <th>Telegram-Identität</th>
+                        <th>Status</th>
+                        <th>Rolle</th>
+                        <th>Benachrichtigung</th>
+                        <th>Aktion</th>
+                    </tr>
+                </thead>
+                <tbody id="accountRequestsBody">
+                    <tr><td colspan="6" class="muted">Lade Kontoanträge...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
 
     <section class="box" id="accessPendingBox">
         <div class="box-header">
@@ -381,5 +411,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="static/access.js?v=2.2.0"></script>
+<script src="static/access.js?v=2.3.0"></script>
 {% endblock %}

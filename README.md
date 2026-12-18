@@ -124,6 +124,7 @@ Alle Variablen liegen in `.env` (siehe [`.env.example`](./.env.example)). Die wi
 | `API_ONLY` | `1`: nur API-Routen; Weboberfläche und statische Assets werden nicht ausgeliefert (404). Default: `0` (siehe [docs/api-only.md](./docs/api-only.md)) |
 | `LANDING_PAGE_ENABLED` | `1` (Default): `/` zeigt die öffentliche Infoseite. `0`: `/` zeigt wieder das öffentliche Live-Panel (und unterliegt dem Gate) |
 | `APP_BASE_PATH` | Optionaler URL-Prefix, z.B. `/track` für `https://domain/track`. Leer = Root-Betrieb. Setzt einen passenden Proxy mit `X-Forwarded-Prefix` voraus |
+| `APP_PUBLIC_URL` | Öffentliche Basis-URL inkl. Prefix für Telegram-Einmal-Links, z.B. `https://domain/track`. Leer = Ableitung aus `TELEGRAM_WEBAPP_URL` oder Request-Origin |
 | `APP_TIMEZONE` | IANA-Zeitzone für alle Zeitstempel (DB, Dashboard, Reports). Default: `Europe/Berlin`. Wird beim Start per `TZ`/`tzset()` gesetzt |
 | `TIKTOK_TRANSPORT_MODE` | Webcast-Transport: `hybrid` (Default: `tiklive` primär, `TikTokLive` als Fallback), `tiklive` oder `tiktoklive` |
 | `TIKLIVE_BRIDGE_URL` | Interne WebSocket-URL der Node-22-`tiklive`-Bridge (Default: `ws://tiklive:8090/ws`) |
@@ -168,6 +169,27 @@ Für Telegram OAuth müssen `TELEGRAM_BOT_TOKEN` und `TELEGRAM_BOT_USERNAME`
 denselben Bot beschreiben. In BotFather ist außerdem die öffentliche Domain
 des Dashboards zu hinterlegen. Die Whitelist autorisiert weiterhin nur
 numerische Telegram-IDs, keine Benutzernamen.
+
+### Kontoanträge mit Einmal-Setup
+
+Über `/account/request` können Besucher einen lokalen Web-Zugang beantragen.
+Der Flow ist bewusst vom Telegram-Whitelist getrennt:
+
+1. Der Antrag enthält Wunsch-Benutzername, Telegram-Username und optional eine
+   Nachricht – **kein Passwort** und keine Rollenauswahl.
+2. Ein Deep Link öffnet den Bot im Privatchat. Dort werden die unveränderliche
+   Telegram-ID, der aktuelle Username und die private Chat-ID verifiziert.
+   Dabei entsteht kein `telegram_users`-Eintrag und keine Bot-Berechtigung.
+3. Administratoren prüfen den Antrag unter `/access` (`users.manage`) und wählen
+   bei der Freigabe die lokale Web-Rolle.
+4. Erst danach sendet der Bot einen kurzlebigen Einmal-Link in den verifizierten
+   Privatchat. Das Passwort wird erst auf dieser Setup-Seite mit Argon2id
+   gehasht; erst dann entsteht das aktive `web_users`-Konto.
+
+Telegram-Link und Setup-Link laufen nach 24 bzw. 48 Stunden ab und sind nach
+Verwendung ungültig. Bei einem Versandfehler zeigt `/access` den Status und
+erlaubt einen Retry mit einem neuen Link. Für die externe Setup-URL sollte
+`APP_PUBLIC_URL` gesetzt sein; alternativ wird `TELEGRAM_WEBAPP_URL` ausgewertet.
 
 ### Betrieb unter einem Unterpfad
 

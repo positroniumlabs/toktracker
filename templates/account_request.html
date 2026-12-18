@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% from "partials/app_header.html" import app_header with context %}
+
+{% block title %}{{ brand_name }} – Kontoantrag{% endblock %}
+
+{% block head %}
+    <link rel="stylesheet" href="static/account.css?v=1.0.0" />
+{% endblock %}
+
+{% block content %}
+{% call app_header('KONTOANTRAG', 'WEB-ZUGANG · TELEGRAM-VERIFIZIERUNG', 'public', './', '') %}
+    <span class="pill">KEIN SOFORTIGER ZUGANG</span>
+{% endcall %}
+
+<main class="container">
+    <div class="account-centered">
+        <section class="box account-card">
+            <div class="box-header">
+                <div>
+                    <h2>Web-Konto beantragen</h2>
+                    <div class="section-hint">
+                        Der Antrag erzeugt noch kein Konto und keine Anmeldung. Erst nach der
+                        Admin-Freigabe erhältst du einen privaten Link zum Passwortsetzen.
+                    </div>
+                </div>
+                <span class="brand-mode-tag public">ANTRAG</span>
+            </div>
+
+            <div id="accountStatus" class="account-status" role="status" aria-live="polite"></div>
+
+            {% if telegram_configured %}
+            <form id="formAccountRequest" class="account-form">
+                <div class="field-group">
+                    <label for="inputAccountUsername">Gewünschter Benutzername</label>
+                    <input
+                        type="text"
+                        id="inputAccountUsername"
+                        name="username"
+                        minlength="3"
+                        maxlength="64"
+                        pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,63}"
+                        autocomplete="off"
+                        required
+                    />
+                    <span class="section-hint">3-64 Zeichen; Buchstaben, Ziffern, '.', '_' und '-'.</span>
+                </div>
+                <div class="field-group">
+                    <label for="inputAccountTelegram">Telegram-Benutzername</label>
+                    <input
+                        type="text"
+                        id="inputAccountTelegram"
+                        name="telegram_username"
+                        maxlength="191"
+                        placeholder="@deinname"
+                        autocomplete="off"
+                        required
+                    />
+                    <span class="section-hint">Die Telegram-ID wird anschließend im Privatchat verifiziert.</span>
+                </div>
+                <div class="field-group">
+                    <label for="inputAccountMessage">Nachricht an die Admins (optional)</label>
+                    <textarea id="inputAccountMessage" name="message" maxlength="2000"></textarea>
+                </div>
+                <div class="account-honeypot" aria-hidden="true">
+                    <label for="inputAccountWebsite">Website</label>
+                    <input type="text" id="inputAccountWebsite" name="website" tabindex="-1" autocomplete="off" />
+                </div>
+                <button type="submit" class="primary" id="btnAccountRequest">Antrag stellen</button>
+            </form>
+            {% else %}
+            <div class="account-config-warning" role="status">
+                Der Telegram-Bot ist für Kontoanträge derzeit nicht vollständig konfiguriert.
+                Bitte kontaktiere einen Administrator.
+            </div>
+            {% endif %}
+
+            <section id="accountTelegramStep" class="account-next" hidden>
+                <h3>1. Telegram-Konto verknüpfen</h3>
+                <p class="section-hint">
+                    Öffne jetzt den privaten Chat mit <strong>@{{ telegram_bot_username }}</strong>
+                    und starte den Bot über diesen Link. Dabei wird deine unveränderliche
+                    Telegram-ID gespeichert; dein Antrag erhält noch keinen Zugang.
+                </p>
+                <a id="accountTelegramLink" class="primary account-link" href="#" rel="noopener">
+                    Telegram-Bot öffnen
+                </a>
+            </section>
+
+            <section class="account-next">
+                <h3>So geht es weiter</h3>
+                <ol class="account-steps">
+                    <li>Antrag absenden und Telegram im Privatchat verknüpfen.</li>
+                    <li>Ein Administrator prüft den Antrag und wählt die Rolle.</li>
+                    <li>Nach der Freigabe kommt ein Einmal-Link per Telegram-Privatnachricht.</li>
+                    <li>Erst das Passwortsetzen über diesen Link aktiviert das Konto.</li>
+                </ol>
+            </section>
+
+            <p class="account-back"><a href="login">Zurück zum Login</a></p>
+        </section>
+    </div>
+</main>
+
+{% include "partials/footer.html" %}
+{% endblock %}
+
+{% block scripts %}
+<script src="static/account.js?v=1.0.0"></script>
+{% endblock %}

@@ -73,6 +73,16 @@ async def main():
                 identifier_hint=identifier_hint,
                 client_info=client_info,
             )
+        elif action == "send_account_setup":
+            try:
+                chat_id = int(payload.get("chat_id"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Ungültige Telegram-Chat-ID."}
+            return await telegram_bot_service.send_account_setup_message(
+                chat_id=chat_id,
+                username=str(payload.get("username") or ""),
+                setup_url=str(payload.get("setup_url") or ""),
+            )
         elif action == "send_report_now":
             chat_id = payload.get("chat_id")
             hours = int(payload.get("hours", 24))

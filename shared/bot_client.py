@@ -112,6 +112,40 @@ class BotClient:
             "bot_running": False,
         }
 
+    async def send_account_setup_message(
+        self,
+        chat_id: int,
+        username: str,
+        setup_url: str,
+    ) -> Dict[str, Any]:
+        """Sendet einen Passwort-Setup-Link ausschließlich an einen Privatchat."""
+        if self._local_bot is not None and config.service_role in ("all", "bot"):
+            return await self._local_bot.send_account_setup_message(
+                chat_id=chat_id,
+                username=username,
+                setup_url=setup_url,
+            )
+
+        if not config.has_redis:
+            return {"ok": False, "error": "Redis nicht konfiguriert und kein lokaler Bot aktiv."}
+        try:
+            result = await self.bus.rpc_call(
+                RPC_BOT_QUEUE,
+                {
+                    "action": "send_account_setup",
+                    "chat_id": int(chat_id),
+                    "username": str(username),
+                    "setup_url": str(setup_url),
+                },
+                timeout=15.0,
+            )
+        except Exception as exc:
+            logger.warning("Account-Setup-RPC nicht verfügbar: %s", type(exc).__name__)
+            return {"ok": False, "error": "Bot-Bus nicht verfügbar."}
+        if not isinstance(result, dict):
+            return {"ok": False, "error": "Ungültige Bot-Antwort."}
+        return result
+
     async def send_report_now(
         self, chat_id: Optional[str] = None, hours: int = 24
     ) -> Dict[str, Any]:

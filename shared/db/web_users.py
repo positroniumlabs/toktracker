@@ -222,6 +222,60 @@ def create_web_user(
     return _public_user(row)
 
 
+def insert_web_user_with_hash(
+    conn: Any,
+    *,
+    username: str,
+    password_hash: str,
+    role: str = ROLE_USER,
+    is_allowed: int | bool = 1,
+    display_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fügt ein Konto mit vorhandenem Argon2id-Hash in einer fremden Transaktion ein."""
+    normalized = normalize_web_username(username)
+    clean_username = str(username or "").strip()
+    clean_role = _clean_role(role)
+    allowed = _clean_allowed(is_allowed)
+    clean_display_name = _clean_display_name(display_name)
+    if (
+        not isinstance(password_hash, str)
+        or not password_hash.startswith("$argon2id$")
+        or len(password_hash) > 255
+    ):
+        raise ValueError("Ungültiger Passwort-Hash für das Web-Konto.")
+    if _find_by_username(conn, normalized):
+        raise ValueError("Dieser Benutzername ist bereits vergeben.")
+
+    now = _now()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO web_users (
+                username, username_normalized, display_name, password_hash,
+                role, is_allowed, created_at, updated_at, last_login_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                clean_username,
+                normalized,
+                clean_display_name,
+                password_hash,
+                clean_role,
+                allowed,
+                now,
+                now,
+            ),
+        )
+    except Exception as exc:
+        if getattr(exc, "args", (None,))[0] == 1062:
+            raise ValueError("Dieser Benutzername ist bereits vergeben.") from exc
+        raise
+    row = _find_by_id(conn, int(cur.lastrowid))
+    if row is None:  # pragma: no cover - INSERT ohne Zeile wäre ein DB-Fehler
+        raise RuntimeError("Lokales Web-Konto wurde nicht angelegt.")
+    return _public_user(row)
+
+
 def update_web_user(
     web_user_id: int,
     *,

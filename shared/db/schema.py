@@ -427,6 +427,53 @@ def _init_schema() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS account_requests (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                username VARCHAR(64) NOT NULL,
+                username_normalized VARCHAR(64) NOT NULL,
+                active_username_normalized VARCHAR(64) NULL,
+                telegram_username_submitted VARCHAR(191) NOT NULL DEFAULT '',
+                telegram_id BIGINT NULL,
+                telegram_username VARCHAR(191) NULL,
+                telegram_chat_id BIGINT NULL,
+                active_telegram_id BIGINT NULL,
+                telegram_first_name VARCHAR(255) NOT NULL DEFAULT '',
+                identity_mismatch TINYINT NOT NULL DEFAULT 0,
+                message TEXT NULL,
+                status VARCHAR(32) NOT NULL DEFAULT 'awaiting_telegram',
+                role VARCHAR(32) NULL,
+                reviewed_by VARCHAR(191) NULL,
+                reviewed_at DATETIME NULL,
+                telegram_token_hash CHAR(64) NULL,
+                telegram_token_expires_at DATETIME NULL,
+                telegram_verified_at DATETIME NULL,
+                approved_at DATETIME NULL,
+                completed_at DATETIME NULL,
+                setup_token_hash CHAR(64) NULL,
+                setup_token_expires_at DATETIME NULL,
+                notification_status VARCHAR(32) NOT NULL DEFAULT 'not_required',
+                notification_error VARCHAR(512) NOT NULL DEFAULT '',
+                notification_attempts INT NOT NULL DEFAULT 0,
+                last_notification_attempt_at DATETIME NULL,
+                notification_sent_at DATETIME NULL,
+                web_user_id BIGINT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                UNIQUE KEY uq_account_requests_active_username (active_username_normalized),
+                UNIQUE KEY uq_account_requests_active_telegram (active_telegram_id),
+                UNIQUE KEY uq_account_requests_telegram_token (telegram_token_hash),
+                UNIQUE KEY uq_account_requests_setup_token (setup_token_hash),
+                KEY idx_account_requests_status (status),
+                KEY idx_account_requests_telegram_id (telegram_id),
+                KEY idx_account_requests_web_user (web_user_id),
+                KEY idx_account_requests_created (created_at),
+                CONSTRAINT fk_account_requests_web_user
+                    FOREIGN KEY (web_user_id) REFERENCES web_users(id) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS tiktok_battles (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 streamer_id BIGINT NOT NULL,
@@ -657,6 +704,10 @@ def _init_schema() -> None:
         )
         _ensure_index(conn, "stream_sessions", "idx_stream_sessions_streamer", "streamer_id, started_at")
         _ensure_index(conn, "telegram_users", "idx_telegram_users_username", "username")
+        _ensure_index(conn, "account_requests", "idx_account_requests_status", "status")
+        _ensure_index(conn, "account_requests", "idx_account_requests_telegram_id", "telegram_id")
+        _ensure_index(conn, "account_requests", "idx_account_requests_web_user", "web_user_id")
+        _ensure_index(conn, "account_requests", "idx_account_requests_created", "created_at")
         _ensure_index(conn, "tiktok_battles", "idx_battles_streamer", "streamer_id, created_at")
         _ensure_index(conn, "tiktok_battles", "idx_battles_battle_id", "battle_id")
         _ensure_index(conn, "tiktok_battles", "idx_battles_result", "result")

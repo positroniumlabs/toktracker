@@ -77,6 +77,7 @@ from database import (
     toggle_donor_vip,
     upsert_streamer,
     upsert_telegram_user_permission,
+    verify_telegram_identity,
 )
 from shared import bot_format as bf
 from shared.auth_store import AdminAuthManager, admin_auth_manager
@@ -1525,8 +1526,104 @@ class TelegramBotService:
             parse_mode=ParseMode.HTML,
         )
 
+    async def _cmd_account_request_start(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        token: str,
+    ) -> None:
+        """Verknüpft einen Kontoantrag, ohne die normale Bot-Whitelist anzufassen."""
+        if not update.effective_message or not update.effective_chat or not update.effective_user:
+            return
+        chat = update.effective_chat
+        user = update.effective_user
+        if chat.type != ChatType.PRIVATE:
+            await update.effective_message.reply_text(
+                "Bitte öffne den Antrags-Link und starte den Bot im Privatchat."
+            )
+            return
+        try:
+            request_row = await asyncio.to_thread(
+                verify_telegram_identity,
+                token,
+                int(user.id),
+                user.username or "",
+                int(chat.id),
+                user.first_name or "",
+                True,
+            )
+        except ValueError as exc:
+            await update.effective_message.reply_text(
+                html.escape(str(exc)),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        except Exception as exc:
+            self._log("ERROR", f"Kontoantrag-Verknüpfung fehlgeschlagen: {type(exc).__name__}")
+            await update.effective_message.reply_text(
+                "Die Verknüpfung ist vorübergehend nicht verfügbar. Bitte versuche es später erneut."
+            )
+            return
+
+        username = str(request_row.get("username") or "")
+        await update.effective_message.reply_text(
+            "<b>TELEGRAM-IDENTITÄT VERKNÜPFT</b>\n\n"
+            f"Dein Antrag für <code>{html.escape(username)}</code> wartet jetzt auf die Admin-Freigabe.\n"
+            "Es wurden keine Bot-Rechte vergeben und noch kein Login aktiviert.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def send_account_setup_message(
+        self,
+        chat_id: int,
+        username: str,
+        setup_url: str,
+    ) -> Dict[str, Any]:
+        """Sendet den Einmal-Link nur an die zuvor verifizierte private Chat-ID."""
+        if self._state != "running" or not self._app:
+            return {"ok": False, "error": "Telegram-Bot ist nicht verbunden."}
+        if int(chat_id) <= 0 or not str(setup_url).startswith(("https://", "http://")):
+            return {"ok": False, "error": "Ungültiger Empfänger oder Setup-Link."}
+        if len(str(setup_url)) > 2048 or any(ch in str(setup_url) for ch in ("\r", "\n")):
+            return {"ok": False, "error": "Ungültiger Setup-Link."}
+
+        keyboard = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Passwort setzen", url=str(setup_url))]]
+        )
+        text = (
+            "<b>WEB-KONTO FREIGEGEBEN</b>\n\n"
+            f"Dein Antrag für <code>{html.escape(str(username))}</code> wurde freigegeben.\n"
+            "Setze über den Button dein Passwort. Der Link ist kurzlebig und nur einmal gültig.\n"
+            "Erst danach ist die Anmeldung möglich."
+        )
+        try:
+            await self._app.bot.send_message(
+                chat_id=int(chat_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
+        except Exception as exc:
+            self._log("ERROR", f"Account-Setup-Versand fehlgeschlagen: {type(exc).__name__}")
+            return {
+                "ok": False,
+                "error": f"Telegram-Versand fehlgeschlagen ({type(exc).__name__}).",
+            }
+        return {"ok": True}
+
     async def _cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message or not update.effective_chat or not update.effective_user:
+            return
+        args = list(getattr(context, "args", None) or [])
+        message_text = str(update.effective_message.text or "")
+        command = message_text.split(None, 1)[0].split("@", 1)[0].lower() if message_text else ""
+        if command == "/start" and args and str(args[0]).startswith("account_"):
+            await self._cmd_account_request_start(
+                update,
+                context,
+                str(args[0])[len("account_"):],
+            )
             return
         access = await self._authorize(update, require_permission=PERM_BOT_PUBLIC_VIEW)
         if not access:
