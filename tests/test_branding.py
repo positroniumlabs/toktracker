@@ -119,6 +119,37 @@ class TestBotFormatting(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk) <= 1000 for chunk in chunks))
 
+    def test_section_registry_is_unique_and_ordered(self):
+        sections = [
+            bf.SEC_ALERT,
+            bf.SEC_PUBLIC,
+            bf.SEC_STATS,
+            bf.SEC_RADAR,
+            bf.SEC_ADMIN,
+        ]
+        self.assertEqual(len(sections), len(set(sections)))
+        self.assertEqual(sections, sorted(sections))
+
+    def test_notice_follows_uniform_anatomy(self):
+        out = bf.notice(bf.SEC_ADMIN, bf.AREA_ADMIN, "ok", "Gespeichert", "▪ Body")
+        lines = out.split("\n")
+        self.assertIn("// TT-INTELLIGENCE · 04 / ", lines[0])
+        self.assertIn("✅", lines[1])
+        self.assertIn("<b>GESPEICHERT</b>", lines[1])
+        self.assertEqual(lines[2], "▪ Body")
+        self.assertIn("TT-I ·", lines[-1])
+
+    def test_notice_escapes_title_and_skips_empty_body(self):
+        out = bf.notice(bf.SEC_PUBLIC, bf.AREA_PUBLIC, "error", "<b>x</b>")
+        self.assertIn("&lt;B&gt;X&lt;/B&gt;", out)
+        self.assertNotIn("▪", out.split("\n")[2])
+
+    def test_usage_renders_bullets(self):
+        out = bf.usage(bf.SEC_STATS, bf.AREA_STATS, ["<code>/a</code>", "<code>/b</code>"])
+        self.assertIn("<b>VERWENDUNG</b>", out)
+        self.assertIn("▪ <code>/a</code>", out)
+        self.assertIn("▪ <code>/b</code>", out)
+
 
 class TestVersioning(unittest.TestCase):
     def test_version_is_central_and_semver(self):

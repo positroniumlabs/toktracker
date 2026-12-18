@@ -8,6 +8,23 @@ Telegram erlaubt kein CSS. „Design“ entsteht hier deshalb über:
 - ``<blockquote>`` als linke Führungslinie
 - Emojis als Kategorie-Icons in Menüs und Buttons
 - farbige Status-Emojis (🟢 ⚪ 🟡 🔴 ✅ ⏳ 🚫) für maximale Sichtbarkeit
+
+Verbindliche Nachrichten-Anatomie (gilt für ALLE Bot-Ausgaben):
+
+    1. Eyebrow-Header   header(SEC_*, "TITEL")   → // TT-INTELLIGENCE · NN / TITEL
+    2. Lead-Zeile       blockquote(...)          (optional, bei Alerts/Status)
+    3. Kennzahlen       kv_table([...])          (monospace, mobil-tauglich)
+    4. Entries          ▪-Zeilen / Rank-Zeilen
+    5. Trennlinie       rule()                   (zwischen Blöcken)
+    6. Footer           footer()                 (auf jeder eigenständigen Nachricht)
+
+Kurznachrichten (Nutzungshinweise, Fehler, Bestätigungen) laufen über
+``notice()`` bzw. ``usage()`` und folgen demselben Raster:
+Eyebrow → Statuszeile (Glyphe + fett) → Body → Footer.
+
+Die Abschnittsnummern (SEC_*) sind zentral hier definiert und spiegeln die
+Bereiche des Hilfemenüs (/start, /help), damit jede Ausgabe eindeutig
+zuordenbar bleibt. Neue Ausgaben müssen eine vorhandene SEC_* verwenden.
 """
 
 import html
@@ -22,6 +39,35 @@ TELEGRAM_LIMIT = 4096
 # Erlaubte Status-Glyphen
 LIVE = "🟢 LIVE"
 OFFLINE = "⚪ OFFLINE"
+
+# ---------------------------------------------------------------------------
+# Abschnitts-Registry
+#
+# Jede Bot-Nachricht trägt im Eyebrow eine Abschnittsnummer (header(SEC_*, ...)).
+# Die Nummern spiegeln die Bereiche des Hilfemenüs (/start, /help). Push-Nachrichten
+# ohne Befehlskontext (Live-Alerts, Stream-URLs, System-Warnungen) laufen unter 00.
+# ---------------------------------------------------------------------------
+SEC_ALERT = 0    # 🔔 Ereignis-Pushs: Live-Alert, Stream-URLs, Speicher-Warnungen
+SEC_PUBLIC = 1   # 🌐 Öffentlich: /live, /streamers, /gifts, /id, /app
+SEC_STATS = 2    # 📊 Statistik: /overview, /chart, /report, /streamer, /status
+SEC_RADAR = 3    # 🎯 Radar: /radar, /whales, /donor, /vip, /loyalty
+SEC_ADMIN = 4    # 🔐 Verwaltung: /login, /collage, /add, /track, /stop, /alert,
+                 #    /allow, /revoke, /users, /mode, /streamurl
+
+# Bereichs-Titel für den Eyebrow von Kurznachrichten (notice/usage)
+AREA_ALERT = "🔔 ALERTS"
+AREA_PUBLIC = "🌐 ÖFFENTLICH"
+AREA_STATS = "📊 STATISTIK"
+AREA_RADAR = "🎯 RADAR"
+AREA_ADMIN = "🔐 VERWALTUNG"
+
+# Status-Glyphen für Kurznachrichten
+NOTICE_GLYPHS = {
+    "info": "ℹ️",
+    "ok": "✅",
+    "warn": "⚠️",
+    "error": "⛔",
+}
 
 
 def esc(value: object) -> str:
@@ -93,6 +139,41 @@ def rank(index: int) -> str:
 def footer(timestamp: Optional[datetime] = None) -> str:
     ts = timestamp or datetime.now()
     return f"<code>{BRAND_SHORT} · {ts.strftime('%d.%m.%Y %H:%M')}</code>"
+
+
+def notice(section: int, area: str, kind: str, title: str, body: str = "") -> str:
+    """
+    Einheitliche Kurznachricht für Nutzungshinweise, Fehler und Bestätigungen.
+
+    Aufbau (verbindliches Raster für alle Nicht-Listen-Ausgaben)::
+
+        // TT-INTELLIGENCE · NN / BEREICH     Eyebrow via header(section, area)
+        GLYPHE <b>TITEL</b>                   Statuszeile (Glyphe aus NOTICE_GLYPHS)
+        Body                                   optional, mehrere Zeilen möglich
+        TT-I · DD.MM.YYYY HH:MM               Footer
+
+    ``kind`` ist einer der Schlüssel aus ``NOTICE_GLYPHS`` (info/ok/warn/error).
+    ``body`` wird unverändert übernommen und muss vom Aufrufer bereits
+    HTML-escaped übergeben werden (gleicher Vertrag wie bei den anderen
+    Bausteinen: nur ``esc()``-geprüfte Nutzerdaten einsetzen).
+    """
+    glyph = NOTICE_GLYPHS.get(kind, "▪")
+    lines = [header(section, area), f"{glyph} <b>{esc(title.upper())}</b>"]
+    if body.strip():
+        lines.append(body.strip("\n"))
+    lines.append(footer())
+    return "\n".join(lines)
+
+
+def usage(section: int, area: str, rows: Sequence[str]) -> str:
+    """
+    Verwendungs-Hinweis im Einheitsstil (Info-Notice mit ▪-Aufzählung).
+
+    ``rows`` enthält die Befehlszeilen bereits HTML-sicher, z.B.
+    ``"<code>/allow &lt;id|@user&gt; [rolle]</code> — Nutzer freischalten"``.
+    """
+    body = "\n".join(f"▪ {row}" for row in rows)
+    return notice(section, area, "info", "Verwendung", body)
 
 
 def case_title(title: str) -> str:

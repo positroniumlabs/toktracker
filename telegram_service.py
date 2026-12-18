@@ -262,7 +262,7 @@ def generate_full_report_data(
         "────────────────────────",
     ]
     html_lines = [
-        bf.eyebrow(f"📋 {bf.BRAND} · REPORT / {hours}H")
+        bf.header(bf.SEC_STATS, f"📋 REPORT / {hours}H")
         + (f"\nGRUPPE · {html.escape(str(group['name']))}" if group else ""),
         bf.kv_table(
             [
@@ -302,6 +302,8 @@ def generate_full_report_data(
             f"▪ TOP: {html.escape(top_g)} · {html.escape(top_u)}\n"
             f"▪ ALL: {c['alltime_eur_net']:,.2f} € · {c['alltime_coins']:,} Coins"
         )
+
+    html_lines.append(bf.footer(now))
 
     return {
         "generated_at": now.isoformat(timespec="seconds"),
@@ -708,14 +710,23 @@ class TelegramBotService:
             except Exception:
                 pass
 
+        started_at = datetime.now()
         text_lines = [
-            bf.eyebrow("🔴 LIVE-ALERT"),
-            f"{bf.LIVE} · {bf.handle(username)}",
-            f"<b>{html.escape(display_name)}</b>",
+            bf.header(bf.SEC_ALERT, "🔴 LIVE-ALERT"),
+            bf.blockquote(
+                f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
+            ),
         ]
         if title:
-            text_lines.append(f"▪ {html.escape(title)}")
-        text_lines.append(f'<a href="{html.escape(join_url, quote=True)}">TikTok Live öffnen →</a>')
+            text_lines.append(f"▪ <i>{html.escape(title)}</i>")
+        text_lines.append(
+            bf.kv_table([("GESTARTET", started_at.strftime("%H:%M UHR"))])
+        )
+        text_lines.append(bf.rule())
+        text_lines.append(
+            f'<a href="{html.escape(join_url, quote=True)}">▶️ TikTok Live öffnen</a>'
+        )
+        text_lines.append(bf.footer(started_at))
         text = "\n".join(text_lines)
 
         keyboard_rows: List[List[InlineKeyboardButton]] = [
@@ -853,14 +864,16 @@ class TelegramBotService:
             await query.answer("Keine FLV/HLS-URLs verfügbar.", show_alert=True)
             return
 
-        lines = [bf.eyebrow("📺 STREAM-URLS (VLC / MEDIAPLAYER)")]
+        lines = [bf.header(bf.SEC_ALERT, "📺 STREAM-URLS")]
         if username:
-            lines.append(f"{bf.LIVE} · {bf.handle(username)}")
+            lines.append(bf.blockquote(f"{bf.LIVE} · {bf.handle(username)}"))
         if hls_url:
             lines.append(f"<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
         if flv_url:
             lines.append(f"<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
+        lines.append(bf.rule())
         lines.append("<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+        lines.append(bf.footer())
 
         if query.message:
             await query.message.reply_text(
@@ -970,7 +983,7 @@ class TelegramBotService:
         )
 
         msg_html = (
-            bf.eyebrow("🔐 ADMIN-LOGIN")
+            bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
             + "\n<b>LOGIN-ANFRAGE</b>\n"
             + bf.kv_table(
                 [
@@ -980,6 +993,8 @@ class TelegramBotService:
                 ]
             )
             + "\n<i>Code im Browser eingeben oder Login direkt bestätigen.</i>"
+            + "\n"
+            + bf.footer()
         )
 
         delivered = 0
@@ -1029,12 +1044,13 @@ class TelegramBotService:
             return
 
         await update.effective_message.reply_text(
-            bf.eyebrow("🔐 ADMIN-LOGIN")
+            bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
             + "\n<b>LOGIN IN DER MINI-APP STARTEN</b>\n\n"
             "Starte die Anmeldung in der Mini-App. Der Einmal-Code und die "
             "Freigabe-Anfrage werden automatisch an deine Admin-Chats gesendet.\n\n"
             "<i>Der Code ist aus Sicherheitsgründen nur zusammen mit der im Browser "
-            "gestarteten Login-Anfrage gültig.</i>",
+            "gestarteten Login-Anfrage gültig.</i>\n"
+            + bf.footer(),
             parse_mode=ParseMode.HTML,
         )
 
@@ -1064,10 +1080,12 @@ class TelegramBotService:
             self._log("INFO", f"Admin-Panel Login per 1-Klick freigegeben von {admin_label}.")
             try:
                 await query.edit_message_text(
-                    f"<b>LOGIN FREIGEGEBEN</b>\n\n"
+                    bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
+                    + "\n✅ <b>LOGIN FREIGEGEBEN</b>\n\n"
                     f"▪ Bestätigt durch: <code>{html.escape(admin_label)}</code>\n"
                     f"▪ Zeitpunkt: <code>{datetime.now().strftime('%H:%M:%S')}</code>\n\n"
-                    "<i>Der Browser wird automatisch weitergeleitet.</i>",
+                    "<i>Der Browser wird automatisch weitergeleitet.</i>\n"
+                    + bf.footer(),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
@@ -1078,7 +1096,9 @@ class TelegramBotService:
             self._log("INFO", f"Admin-Panel Login abgelehnt von {admin_label}.")
             try:
                 await query.edit_message_text(
-                    f"<b>LOGIN-ANFRAGE ABGELEHNT</b> · <code>{html.escape(admin_label)}</code>",
+                    bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
+                    + f"\n⛔ <b>LOGIN-ANFRAGE ABGELEHNT</b> · <code>{html.escape(admin_label)}</code>\n"
+                    + bf.footer(),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
@@ -1161,7 +1181,7 @@ class TelegramBotService:
                 else f"<code>/allow {tg_user.id}</code>"
             )
             await update.effective_message.reply_text(
-                bf.eyebrow("🔒 ZUGRIFF BESCHRÄNKT")
+                bf.header(bf.SEC_ADMIN, "🔒 ZUGRIFF BESCHRÄNKT")
                 + "\n<b>WHITELIST AKTIV</b>\n\n"
                 "Du bist noch nicht für diesen Bot freigeschaltet.\n\n"
                 + bf.kv_table(
@@ -1182,7 +1202,13 @@ class TelegramBotService:
                 f"Admin-Befehl verweigert für {uname_display} (ID: {tg_user.id}){chat_context}.",
             )
             await update.effective_message.reply_text(
-                "<b>KEINE BERECHTIGUNG</b>\nDieser Verwaltungsbefehl ist Administratoren vorbehalten.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Keine Berechtigung",
+                    "Dieser Verwaltungsbefehl ist Administratoren vorbehalten.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return None
@@ -1200,8 +1226,14 @@ class TelegramBotService:
                 f"[Rolle: {access['role']}, fehlt: {missing_permission}].",
             )
             await update.effective_message.reply_text(
-                "<b>KEINE BERECHTIGUNG</b>\nDeine Rolle "
-                f"<code>{html.escape(role_label(access['role']))}</code> darf diesen Befehl nicht ausführen.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Keine Berechtigung",
+                    f"Deine Rolle <code>{html.escape(role_label(access['role']))}</code> "
+                    "darf diesen Befehl nicht ausführen.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return None
@@ -1328,7 +1360,7 @@ class TelegramBotService:
                         )
 
                     msg = (
-                        bf.eyebrow("🚨 WARNUNG · SPEICHERPLATZ")
+                        bf.header(bf.SEC_ALERT, "🚨 WARNUNG · SPEICHERPLATZ")
                         + "\n<b>KRITISCHER SPEICHERPLATZ</b>\n"
                         + bf.kv_table(
                             [
@@ -1346,6 +1378,8 @@ class TelegramBotService:
                         + ("\n".join(vol_lines) if vol_lines else "<i>Keine Volumes</i>")
                         + "\n\n"
                         + "<i>Tipp: Ungenutzte Images/Build-Caches mit <code>docker system prune -a</code> bereinigen.</i>"
+                        + "\n"
+                        + bf.footer()
                     )
 
                     admin_ids = self._resolve_admin_chat_ids()
@@ -1367,7 +1401,7 @@ class TelegramBotService:
             elif pct < 78.0 and self._disk_alert_active:
                 self._disk_alert_active = False
                 recovery_msg = (
-                    bf.eyebrow("✅ ENTWARNUNG · SPEICHERPLATZ")
+                    bf.header(bf.SEC_ALERT, "✅ ENTWARNUNG · SPEICHERPLATZ")
                     + "\n\nSpeicherplatz wieder normalisiert.\n\n"
                     + bf.kv_table(
                         [
@@ -1375,6 +1409,8 @@ class TelegramBotService:
                             ("FREI", f"{free_gb:.1f} GB / {total_gb:.1f} GB"),
                         ]
                     )
+                    + "\n"
+                    + bf.footer()
                 )
                 admin_ids = self._resolve_admin_chat_ids()
                 if config.telegram_chat_id:
@@ -1518,7 +1554,7 @@ class TelegramBotService:
         profile_rows.append(("STATUS", role_display.upper()))
         profile_rows.append(("MODUS", str(access["mode"]).upper()))
         await update.effective_message.reply_text(
-            bf.eyebrow("👤 PROFIL")
+            bf.header(bf.SEC_PUBLIC, "👤 PROFIL")
             + "\n"
             + bf.kv_table(profile_rows)
             + "\n"
@@ -1539,7 +1575,14 @@ class TelegramBotService:
         user = update.effective_user
         if chat.type != ChatType.PRIVATE:
             await update.effective_message.reply_text(
-                "Bitte öffne den Antrags-Link und starte den Bot im Privatchat."
+                bf.notice(
+                    bf.SEC_PUBLIC,
+                    bf.AREA_PUBLIC,
+                    "info",
+                    "Privatchat erforderlich",
+                    "Bitte öffne den Antrags-Link und starte den Bot im Privatchat.",
+                ),
+                parse_mode=ParseMode.HTML,
             )
             return
         try:
@@ -1554,22 +1597,41 @@ class TelegramBotService:
             )
         except ValueError as exc:
             await update.effective_message.reply_text(
-                html.escape(str(exc)),
+                bf.notice(
+                    bf.SEC_PUBLIC,
+                    bf.AREA_PUBLIC,
+                    "error",
+                    "Verknüpfung fehlgeschlagen",
+                    html.escape(str(exc)),
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
         except Exception as exc:
             self._log("ERROR", f"Kontoantrag-Verknüpfung fehlgeschlagen: {type(exc).__name__}")
             await update.effective_message.reply_text(
-                "Die Verknüpfung ist vorübergehend nicht verfügbar. Bitte versuche es später erneut."
+                bf.notice(
+                    bf.SEC_PUBLIC,
+                    bf.AREA_PUBLIC,
+                    "error",
+                    "Verknüpfung nicht verfügbar",
+                    "Die Verknüpfung ist vorübergehend nicht verfügbar. "
+                    "Bitte versuche es später erneut.",
+                ),
+                parse_mode=ParseMode.HTML,
             )
             return
 
         username = str(request_row.get("username") or "")
         await update.effective_message.reply_text(
-            "<b>TELEGRAM-IDENTITÄT VERKNÜPFT</b>\n\n"
-            f"Dein Antrag für <code>{html.escape(username)}</code> wartet jetzt auf die Admin-Freigabe.\n"
-            "Es wurden keine Bot-Rechte vergeben und noch kein Login aktiviert.",
+            bf.notice(
+                bf.SEC_PUBLIC,
+                bf.AREA_PUBLIC,
+                "ok",
+                "Telegram-Identität verknüpft",
+                f"Dein Antrag für <code>{html.escape(username)}</code> wartet jetzt auf die Admin-Freigabe.\n"
+                "Es wurden keine Bot-Rechte vergeben und noch kein Login aktiviert.",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -1590,11 +1652,14 @@ class TelegramBotService:
         keyboard = InlineKeyboardMarkup(
             [[InlineKeyboardButton("Passwort setzen", url=str(setup_url))]]
         )
-        text = (
-            "<b>WEB-KONTO FREIGEGEBEN</b>\n\n"
+        text = bf.notice(
+            bf.SEC_PUBLIC,
+            bf.AREA_PUBLIC,
+            "ok",
+            "Web-Konto freigegeben",
             f"Dein Antrag für <code>{html.escape(str(username))}</code> wurde freigegeben.\n"
             "Setze über den Button dein Passwort. Der Link ist kurzlebig und nur einmal gültig.\n"
-            "Erst danach ist die Anmeldung möglich."
+            "Erst danach ist die Anmeldung möglich.",
         )
         try:
             await self._app.bot.send_message(
@@ -1757,7 +1822,7 @@ class TelegramBotService:
                     )
                 ])
             text = (
-                bf.eyebrow("📱 MINI-APP")
+                bf.header(bf.SEC_PUBLIC, "📱 MINI-APP")
                 + "\n<b>MINI-APP EINGEFROREN</b>\n\n"
                 "Die Telegram Mini-App wird nicht mehr weiterentwickelt.\n"
                 "Nutze das responsive TT-INTELLIGENCE Web-Panel im Browser.\n\n"
@@ -1804,7 +1869,7 @@ class TelegramBotService:
         reply_markup = InlineKeyboardMarkup(buttons) if buttons else None
 
         text = (
-            bf.eyebrow("📱 MINI-APP")
+            bf.header(bf.SEC_PUBLIC, "📱 MINI-APP")
             + "\n<b>TT-INTELLIGENCE MOBILE</b>\n\n"
             "Live-Battles, Punktestände und Einnahmen direkt in Telegram.\n\n"
             + bf.kv_table(
@@ -1870,7 +1935,14 @@ class TelegramBotService:
 
         if group_error:
             await update.effective_message.reply_text(
-                f"Gruppe <code>{html.escape(str(group_error))}</code> nicht gefunden.",
+                bf.notice(
+                    bf.SEC_STATS,
+                    bf.AREA_STATS,
+                    "error",
+                    "Gruppe nicht gefunden",
+                    f"<code>{html.escape(str(group_error))}</code> ist keine bekannte Gruppe.\n"
+                    "Gruppen werden im Web-Panel unter <b>Streamer-Gruppen</b> verwaltet.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -1895,7 +1967,11 @@ class TelegramBotService:
 
         if not context.args:
             await update.effective_message.reply_text(
-                "Verwendung: <code>/streamer &lt;username&gt; [stunden]</code>",
+                bf.usage(
+                    bf.SEC_STATS,
+                    bf.AREA_STATS,
+                    ["<code>/streamer &lt;username&gt; [stunden]</code> — Detailbericht je Kanal"],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -1908,7 +1984,14 @@ class TelegramBotService:
         s_row = await asyncio.to_thread(get_streamer_by_id_or_username, identifier)
         if not s_row:
             await update.effective_message.reply_text(
-                f"Streamer <code>@{html.escape(identifier)}</code> nicht in der Datenbank gefunden.",
+                bf.notice(
+                    bf.SEC_STATS,
+                    bf.AREA_STATS,
+                    "error",
+                    "Streamer nicht gefunden",
+                    f"<code>@{html.escape(identifier)}</code> ist nicht in der Datenbank.\n"
+                    "Verfügbare Streamer: <code>/streamers</code>",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -1942,7 +2025,7 @@ class TelegramBotService:
         )
 
         msg = (
-            bf.header(8, f"📊 STREAMER · {card['display_name']}")
+            bf.header(bf.SEC_STATS, f"📊 STREAMER · {card['display_name']}")
             + f"\n{bf.handle(uname)} · {live_str} · {card['current_viewers']:,} Viewer\n"
             + bf.kv_table(
                 [
@@ -2046,7 +2129,7 @@ class TelegramBotService:
         )
 
         lines = [
-            bf.header(1, "📊 FINANZEN"),
+            bf.header(bf.SEC_STATS, "📊 FINANZEN"),
             bf.kv_table(kpi_rows),
             bf.rule(),
             bf.eyebrow(
@@ -2136,7 +2219,14 @@ class TelegramBotService:
 
         if group_error:
             await update.effective_message.reply_text(
-                f"Gruppe <code>{html.escape(str(group_error))}</code> nicht gefunden.",
+                bf.notice(
+                    bf.SEC_STATS,
+                    bf.AREA_STATS,
+                    "error",
+                    "Gruppe nicht gefunden",
+                    f"<code>{html.escape(str(group_error))}</code> ist keine bekannte Gruppe.\n"
+                    "Gruppen werden im Web-Panel unter <b>Streamer-Gruppen</b> verwaltet.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -2398,7 +2488,7 @@ class TelegramBotService:
 
         text = "\n".join(
             [
-                bf.header(3, "📺 STREAMER"),
+                bf.header(bf.SEC_STATS, "📺 STREAMER"),
                 "<b>CHART NACH STREAMER</b>",
                 bf.kv_table(
                     [
@@ -2470,7 +2560,7 @@ class TelegramBotService:
             else f"{format_coins(chart.peak)} Coins"
         )
         lines = [
-            bf.header(1, "📈 EINNAHMEN-CHART"),
+            bf.header(bf.SEC_STATS, "📈 EINNAHMEN-CHART"),
             bf.kv_table(
                 [
                     *(
@@ -2714,9 +2804,14 @@ class TelegramBotService:
             group = await asyncio.to_thread(resolve_streamer_group, group_ref)
             if not group:
                 await update.effective_message.reply_text(
-                    bf.eyebrow("🔍 GRUPPE NICHT GEFUNDEN")
-                    + f"\n<b>{html.escape(group_ref)}</b> ist keine bekannte Gruppe.\n\n"
-                    + "Gruppen werden im Web-Panel unter <b>Streamer-Gruppen</b> verwaltet.",
+                    bf.notice(
+                        bf.SEC_STATS,
+                        bf.AREA_STATS,
+                        "error",
+                        "Gruppe nicht gefunden",
+                        f"<b>{html.escape(group_ref)}</b> ist keine bekannte Gruppe.\n\n"
+                        "Gruppen werden im Web-Panel unter <b>Streamer-Gruppen</b> verwaltet.",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
                 return
@@ -2728,10 +2823,15 @@ class TelegramBotService:
             )
             if not streamer_row:
                 await update.effective_message.reply_text(
-                    bf.eyebrow("🔍 STREAMER NICHT GEFUNDEN")
-                    + f"\n<b>@{html.escape(streamer_arg)}</b> ist nicht in der Datenbank.\n\n"
-                    + "Verfügbare Streamer: <code>/streamers</code>\n"
-                    + "Globaler Chart: <code>/chart</code>",
+                    bf.notice(
+                        bf.SEC_STATS,
+                        bf.AREA_STATS,
+                        "error",
+                        "Streamer nicht gefunden",
+                        f"<b>@{html.escape(streamer_arg)}</b> ist nicht in der Datenbank.\n\n"
+                        "Verfügbare Streamer: <code>/streamers</code>\n"
+                        "Globaler Chart: <code>/chart</code>",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
                 return
@@ -2742,8 +2842,13 @@ class TelegramBotService:
 
         if not config.telegram_widget_charts:
             await update.effective_message.reply_text(
-                "<b>CHARTS DEAKTIVIERT</b>\n"
-                "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Charts zu nutzen.",
+                bf.notice(
+                    bf.SEC_STATS,
+                    bf.AREA_STATS,
+                    "warn",
+                    "Charts deaktiviert",
+                    "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Charts zu nutzen.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -2950,7 +3055,7 @@ class TelegramBotService:
         cooldown = int(config.telegram_collage_cooldown_seconds or 0)
         return "\n".join(
             [
-                bf.header(2, "🖼️ BILDERKOLLAGE"),
+                bf.header(bf.SEC_ADMIN, "🖼️ BILDERKOLLAGE"),
                 "<b>MEHRERE CHART-ANSICHTEN IN EINEM BILD</b>",
                 bf.kv_table(
                     [
@@ -3182,7 +3287,7 @@ class TelegramBotService:
 
         text = "\n".join(
             [
-                bf.header(2, "🖼️ BILDERKOLLAGE"),
+                bf.header(bf.SEC_ADMIN, "🖼️ BILDERKOLLAGE"),
                 "<b>SCHNELLSTART &amp; KONFIGURATOR</b>",
                 bf.kv_table(
                     [
@@ -3290,7 +3395,7 @@ class TelegramBotService:
 
         text = "\n".join(
             [
-                bf.header(3, "📺 SCOPE WÄHLEN"),
+                bf.header(bf.SEC_ADMIN, "📺 SCOPE WÄHLEN"),
                 "<b>KOLLAGE NACH STREAMER ODER GRUPPE</b>",
                 bf.kv_table(
                     [
@@ -3488,8 +3593,13 @@ class TelegramBotService:
         if not args or str(args[0]).lower() in ("menu", "builder", "neu"):
             if not config.telegram_widget_charts:
                 await update.effective_message.reply_text(
-                    "<b>CHARTS DEAKTIVIERT</b>\n"
-                    "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Kollagen zu nutzen.",
+                    bf.notice(
+                        bf.SEC_ADMIN,
+                        bf.AREA_ADMIN,
+                        "warn",
+                        "Charts deaktiviert",
+                        "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Kollagen zu nutzen.",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
                 return
@@ -3524,8 +3634,13 @@ class TelegramBotService:
 
         if not config.telegram_widget_charts:
             await update.effective_message.reply_text(
-                "<b>CHARTS DEAKTIVIERT</b>\n"
-                "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Kollagen zu nutzen.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "warn",
+                    "Charts deaktiviert",
+                    "Aktiviere <code>TELEGRAM_WIDGET_CHARTS=1</code>, um Kollagen zu nutzen.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -3539,9 +3654,13 @@ class TelegramBotService:
                 request = parse_collage_args(args, max_tiles=max_tiles)
         except CollageError as exc:
             await update.effective_message.reply_text(
-                bf.eyebrow("⚠️ KOLLAGE-PARAMETER")
-                + f"\n<b>{html.escape(str(exc))}</b>\n\n"
-                "Hilfe: <code>/collage help</code>",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "warn",
+                    "Kollage-Parameter",
+                    f"<b>{html.escape(str(exc))}</b>\n\nHilfe: <code>/collage help</code>",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -3553,8 +3672,13 @@ class TelegramBotService:
         if cooldown and (now - last_run) < cooldown:
             remaining = cooldown - (now - last_run)
             await update.effective_message.reply_text(
-                f"<b>BITTE WARTEN</b>\n"
-                f"Die nächste Kollage ist in <b>{remaining:.1f} s</b> möglich.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "warn",
+                    "Bitte warten",
+                    f"Die nächste Kollage ist in <b>{remaining:.1f} s</b> möglich.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -3563,8 +3687,13 @@ class TelegramBotService:
             self._collage_lock = asyncio.Lock()
         if self._collage_lock.locked():
             await update.effective_message.reply_text(
-                "<b>RENDER LÄUFT BEREITS</b>\n"
-                "Bitte warte, bis die aktuelle Kollage fertig ist.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "warn",
+                    "Render läuft bereits",
+                    "Bitte warte, bis die aktuelle Kollage fertig ist.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -3663,9 +3792,13 @@ class TelegramBotService:
                 )
             except CollageError as exc:
                 await update.effective_message.reply_text(
-                    bf.eyebrow("⚠️ KOLLAGE NICHT MÖGLICH")
-                    + f"\n<b>{html.escape(str(exc))}</b>\n\n"
-                    "Hilfe: <code>/collage help</code>",
+                    bf.notice(
+                        bf.SEC_ADMIN,
+                        bf.AREA_ADMIN,
+                        "warn",
+                        "Kollage nicht möglich",
+                        f"<b>{html.escape(str(exc))}</b>\n\nHilfe: <code>/collage help</code>",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception as exc:
@@ -3674,9 +3807,14 @@ class TelegramBotService:
                     f"Bilderkollage fehlgeschlagen: {type(exc).__name__}: {exc}",
                 )
                 await update.effective_message.reply_text(
-                    bf.eyebrow("⚠️ KOLLAGE FEHLGESCHLAGEN")
-                    + "\nDie Kollage konnte nicht gerendert werden.\n"
-                    "Bitte Parameter prüfen oder später erneut versuchen.",
+                    bf.notice(
+                        bf.SEC_ADMIN,
+                        bf.AREA_ADMIN,
+                        "error",
+                        "Kollage fehlgeschlagen",
+                        "Die Kollage konnte nicht gerendert werden.\n"
+                        "Bitte Parameter prüfen oder später erneut versuchen.",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
 
@@ -3684,9 +3822,12 @@ class TelegramBotService:
         try:
             return self._format_overview_view(period)
         except Exception:
-            return (
-                "<b>CHART NICHT VERFÜGBAR</b>\n"
-                "Die Kennzahlen konnten aktuell nicht geladen werden."
+            return bf.notice(
+                bf.SEC_STATS,
+                bf.AREA_STATS,
+                "error",
+                "Chart nicht verfügbar",
+                "Die Kennzahlen konnten aktuell nicht geladen werden.",
             )
 
     # -----------------------------------------------------------------
@@ -3708,7 +3849,7 @@ class TelegramBotService:
         tier_title = tier_labels.get(norm_tier, "ALLE SPENDER")
 
         lines = [
-            bf.header(2, "🎯 SPENDER-RADAR"),
+            bf.header(bf.SEC_RADAR, "🎯 SPENDER-RADAR"),
             bf.kv_table(
                 [
                     ("FILTER", tier_title),
@@ -3785,7 +3926,7 @@ class TelegramBotService:
         val_min = min_coins if min_coins in (1000, 5000, 10000, 30000) else min_coins
         alerts = get_recent_whale_gifts(min_coins=val_min, limit=10)
         lines = [
-            bf.header(3, "🐋 WHALE-TICKER"),
+            bf.header(bf.SEC_RADAR, "🐋 WHALE-TICKER"),
             bf.kv_table([("SCHWELLE", f"≥ {val_min:,} Coins"), ("EINTRÄGE", str(len(alerts)))]),
             bf.rule(),
         ]
@@ -3853,11 +3994,14 @@ class TelegramBotService:
         clean_uname = username.strip().lstrip("@").lower()
         data = get_donor_details(clean_uname)
         if not data or not data.get("profile"):
-            text = (
-                "<b>SPENDER NICHT GEFUNDEN</b>\n\n"
+            text = bf.notice(
+                bf.SEC_RADAR,
+                bf.AREA_RADAR,
+                "error",
+                "Spender nicht gefunden",
                 f"Für <code>@{html.escape(clean_uname)}</code> liegen noch keine Geschenke-Daten vor.\n"
-                "Sobald dieser Nutzer in einem überwachten Livestream schenkt, wird sein Dossier automatisch angelegt.\n\n"
-                + bf.footer()
+                "Sobald dieser Nutzer in einem überwachten Livestream schenkt, "
+                "wird sein Dossier automatisch angelegt.",
             )
             buttons = [
                 [InlineKeyboardButton("🎯 ZUM SPENDER-RADAR", callback_data="radar_tier:all")]
@@ -3877,7 +4021,7 @@ class TelegramBotService:
         loyalty_label = loyalty.get("label", "")
 
         lines = [
-            bf.header(4, "👤 SPENDER-DOSSIER"),
+            bf.header(bf.SEC_RADAR, "👤 SPENDER-DOSSIER"),
             f"<b>@{html.escape(p['username'])}</b> · {html.escape(p.get('display_name') or p['username'])}\n"
             f"<code>{str(tier).upper()}</code> · <code>{vip_str}</code>",
             bf.rule(),
@@ -3950,8 +4094,14 @@ class TelegramBotService:
 
         if not context.args:
             await update.effective_message.reply_text(
-                "Verwendung: <code>/donor &lt;username&gt;</code>\n"
-                "Beispiel: <code>/donor montanablack</code>",
+                bf.usage(
+                    bf.SEC_RADAR,
+                    bf.AREA_RADAR,
+                    [
+                        "<code>/donor &lt;username&gt;</code> — Spender-Dossier öffnen",
+                        "Beispiel: <code>/donor montanablack</code>",
+                    ],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -3988,14 +4138,14 @@ class TelegramBotService:
             vips = radar_data.get("donors", [])
             if not vips:
                 msg = (
-                    bf.eyebrow("⭐ VIP-WATCHLIST")
+                    bf.header(bf.SEC_RADAR, "⭐ VIP-WATCHLIST")
                     + "\n\nEs sind aktuell keine Spender als VIP markiert.\n\n"
                     "<i>Hinzufügen:</i> <code>/vip add &lt;username&gt;</code>\n"
                     + bf.footer()
                 )
             else:
                 lines = [
-                    bf.header(5, "⭐ VIP-WATCHLIST"),
+                    bf.header(bf.SEC_RADAR, "⭐ VIP-WATCHLIST"),
                     bf.kv_table([("EINTRÄGE", str(len(vips)))]),
                     bf.rule(),
                 ]
@@ -4018,14 +4168,26 @@ class TelegramBotService:
             target_uname = args[1].strip().lstrip("@").lower()
             await asyncio.to_thread(save_donor_crm, target_uname, is_vip=True)
             await update.effective_message.reply_text(
-                f"<b>@{html.escape(target_uname)}</b> als <b>VIP</b> markiert.",
+                bf.notice(
+                    bf.SEC_RADAR,
+                    bf.AREA_RADAR,
+                    "ok",
+                    "VIP markiert",
+                    f"<b>@{html.escape(target_uname)}</b> ist jetzt als <b>VIP</b> markiert.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
         elif first in ("remove", "delete", "del") and len(args) > 1:
             target_uname = args[1].strip().lstrip("@").lower()
             await asyncio.to_thread(save_donor_crm, target_uname, is_vip=False)
             await update.effective_message.reply_text(
-                f"VIP-Status für <b>@{html.escape(target_uname)}</b> entfernt.",
+                bf.notice(
+                    bf.SEC_RADAR,
+                    bf.AREA_RADAR,
+                    "ok",
+                    "VIP entfernt",
+                    f"VIP-Status für <b>@{html.escape(target_uname)}</b> entfernt.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
         else:
@@ -4033,7 +4195,13 @@ class TelegramBotService:
             new_status = await asyncio.to_thread(toggle_donor_vip, target_uname)
             st_str = "VIP" if new_status else "STANDARD"
             await update.effective_message.reply_text(
-                f"Status für <b>@{html.escape(target_uname)}</b>: <b>{st_str}</b>.",
+                bf.notice(
+                    bf.SEC_RADAR,
+                    bf.AREA_RADAR,
+                    "ok",
+                    "VIP-Status",
+                    f"Status für <b>@{html.escape(target_uname)}</b>: <b>{st_str}</b>.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
 
@@ -4047,7 +4215,7 @@ class TelegramBotService:
         overlaps = data.get("overlap_matrix", [])
 
         lines = [
-            bf.header(6, "🔀 LOYALITÄT"),
+            bf.header(bf.SEC_RADAR, "🔀 LOYALITÄT"),
             bf.kv_table(
                 [
                     ("ZEITRAUM", f"{norm_days} TAGE"),
@@ -4159,7 +4327,7 @@ class TelegramBotService:
     async def _format_live_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers, source = await self._fetch_live_streamers()
         lines = [
-            bf.header(10, "LIVE JETZT"),
+            bf.header(bf.SEC_PUBLIC, "🟢 LIVE JETZT"),
             bf.kv_table(
                 [
                     ("LIVE", str(len(streamers))),
@@ -4210,7 +4378,7 @@ class TelegramBotService:
     def _format_streamers_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers = get_all_streamers_summary()
         lines = [
-            bf.header(7, "📺 STREAMER-MONITOR"),
+            bf.header(bf.SEC_PUBLIC, "📺 STREAMER-MONITOR"),
             bf.kv_table([("KANÄLE", str(len(streamers)))]),
             bf.rule(),
         ]
@@ -4264,12 +4432,12 @@ class TelegramBotService:
             s_id = streamer_row["id"]
             gifts = get_recent_whale_gifts(min_coins=1, streamer_id=s_id, limit=10)
             header = (
-                bf.eyebrow("🎁 GIFT-TICKER")
+                bf.header(bf.SEC_PUBLIC, "🎁 GIFT-TICKER")
                 + f"\n{bf.handle(streamer_row['username'])} · {html.escape(streamer_row.get('display_name') or streamer_row['username'])}"
             )
         else:
             gifts = get_recent_whale_gifts(min_coins=100, limit=10)
-            header = bf.eyebrow("🎁 GIFT-TICKER") + "\n<b>NETZWERKWEIT · ≥ 100 COINS</b>"
+            header = bf.header(bf.SEC_PUBLIC, "🎁 GIFT-TICKER") + "\n<b>NETZWERKWEIT · ≥ 100 COINS</b>"
 
         lines = [
             header,
@@ -4785,7 +4953,12 @@ class TelegramBotService:
 
         if not context.args:
             await update.effective_message.reply_text(
-                "Verwendung: <code>/add &lt;username&gt;</code>", parse_mode=ParseMode.HTML
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    ["<code>/add &lt;username&gt;</code> — Streamer anlegen & Worker starten"],
+                ),
+                parse_mode=ParseMode.HTML,
             )
             return
 
@@ -4803,7 +4976,13 @@ class TelegramBotService:
         )
         monitor_manager.start_tracking(streamer["id"], streamer["username"], auto_reconnect=True)
         await update.effective_message.reply_text(
-            f"Streamer {bf.handle(streamer['username'])} gespeichert; Live-Worker gestartet.",
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Streamer gespeichert",
+                f"▪ {bf.handle(streamer['username'])} angelegt · Live-Worker gestartet.",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -4814,15 +4993,38 @@ class TelegramBotService:
             return
         if not context.args:
             await update.effective_message.reply_text(
-                "Verwendung: <code>/track &lt;username&gt;</code>", parse_mode=ParseMode.HTML
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    ["<code>/track &lt;username&gt;</code> — Live-Worker starten"],
+                ),
+                parse_mode=ParseMode.HTML,
             )
             return
         s_row = await asyncio.to_thread(get_streamer_by_id_or_username, context.args[0])
         if not s_row:
-            await update.effective_message.reply_text("Streamer nicht gefunden.")
+            await update.effective_message.reply_text(
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Streamer nicht gefunden",
+                    "Lege den Kanal zuerst mit <code>/add &lt;username&gt;</code> an.",
+                ),
+                parse_mode=ParseMode.HTML,
+            )
             return
         res = monitor_manager.start_tracking(s_row["id"], s_row["username"], auto_reconnect=True)
-        await update.effective_message.reply_text(f"▸ {res.get('message')}")
+        await update.effective_message.reply_text(
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Worker gestartet",
+                f"▪ {bf.handle(s_row['username'])} · {html.escape(str(res.get('message') or ''))}",
+            ),
+            parse_mode=ParseMode.HTML,
+        )
 
     async def _cmd_stop_streamer(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
@@ -4831,15 +5033,38 @@ class TelegramBotService:
             return
         if not context.args:
             await update.effective_message.reply_text(
-                "Verwendung: <code>/stop &lt;username&gt;</code>", parse_mode=ParseMode.HTML
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    ["<code>/stop &lt;username&gt;</code> — Live-Worker stoppen"],
+                ),
+                parse_mode=ParseMode.HTML,
             )
             return
         s_row = await asyncio.to_thread(get_streamer_by_id_or_username, context.args[0])
         if not s_row:
-            await update.effective_message.reply_text("Streamer nicht gefunden.")
+            await update.effective_message.reply_text(
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Streamer nicht gefunden",
+                    "Lege den Kanal zuerst mit <code>/add &lt;username&gt;</code> an.",
+                ),
+                parse_mode=ParseMode.HTML,
+            )
             return
         res = monitor_manager.stop_tracking(s_row["username"])
-        await update.effective_message.reply_text(f"■ {res.get('message')}")
+        await update.effective_message.reply_text(
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Worker gestoppt",
+                f"▪ {bf.handle(s_row['username'])} · {html.escape(str(res.get('message') or ''))}",
+            ),
+            parse_mode=ParseMode.HTML,
+        )
 
     async def _cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
@@ -4849,7 +5074,7 @@ class TelegramBotService:
         diag = await asyncio.to_thread(monitor_manager.get_all_diagnostics)
         workers = diag.get("workers", [])
         lines = [
-            bf.header(9, "⚙️ SYSTEM-STATUS"),
+            bf.header(bf.SEC_STATS, "⚙️ SYSTEM-STATUS"),
             bf.kv_table(
                 [
                     ("MODUS", (await asyncio.to_thread(get_telegram_access_mode)).upper()),
@@ -4919,9 +5144,14 @@ class TelegramBotService:
 
         if not ident:
             await update.effective_message.reply_text(
-                "Verwendung:\n"
-                "• <code>/allow &lt;telegram_id_oder_@username&gt; [viewer|user|moderator|admin]</code>\n"
-                "• Oder in einer Gruppe einfach auf die Nachricht einer Person mit <code>/allow</code> antworten!",
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    [
+                        "<code>/allow &lt;telegram_id_oder_@username&gt; [viewer|user|moderator|admin]</code>",
+                        "Oder in einer Gruppe auf die Nachricht einer Person mit <code>/allow</code> antworten.",
+                    ],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -4941,8 +5171,14 @@ class TelegramBotService:
         label = f"@{row['username']}" if row.get("username") else str(row.get("telegram_id"))
         self._log("INFO", f"Telegram-Nutzer {label} als {role.upper()} freigeschaltet.")
         await update.effective_message.reply_text(
-            f"<b>@{html.escape(label)}</b> · ID <code>{row.get('telegram_id') or 'PENDING'}</code> "
-            f"· Rolle <code>{role.upper()}</code> freigeschaltet.",
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Nutzer freigeschaltet",
+                f"▪ <b>{html.escape(label)}</b> · ID <code>{row.get('telegram_id') or 'PENDING'}</code> "
+                f"· Rolle <code>{role.upper()}</code>",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -4967,9 +5203,14 @@ class TelegramBotService:
 
         if not ident:
             await update.effective_message.reply_text(
-                "Verwendung:\n"
-                "• <code>/revoke &lt;telegram_id_oder_@username&gt;</code>\n"
-                "• Oder in einer Gruppe auf die Nachricht einer Person mit <code>/revoke</code> antworten.",
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    [
+                        "<code>/revoke &lt;telegram_id_oder_@username&gt;</code>",
+                        "Oder in einer Gruppe auf die Nachricht einer Person mit <code>/revoke</code> antworten.",
+                    ],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -4987,7 +5228,13 @@ class TelegramBotService:
         label = f"@{row['username']}" if row.get("username") else str(row.get("telegram_id"))
         self._log("INFO", f"Telegram-Nutzer {label} wurde gesperrt.")
         await update.effective_message.reply_text(
-            f"Zugriff für <b>{html.escape(label)}</b> entzogen.",
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Zugriff entzogen",
+                f"▪ <b>{html.escape(label)}</b> ist jetzt gesperrt.",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -5000,7 +5247,7 @@ class TelegramBotService:
         users = await asyncio.to_thread(list_telegram_users)
         mode = await asyncio.to_thread(get_telegram_access_mode)
         lines = [
-            bf.eyebrow("👥 NUTZERVERWALTUNG"),
+            bf.header(bf.SEC_ADMIN, "👥 NUTZERVERWALTUNG"),
             bf.kv_table([("MODUS", mode.upper()), ("ERFASST", str(len(users)))]),
             bf.rule(),
         ]
@@ -5043,15 +5290,20 @@ class TelegramBotService:
             )
             if not subscriptions:
                 await update.effective_message.reply_text(
-                    bf.eyebrow("🔔 LIVE-ALERTS")
-                    + "\n\nFür diesen Chat sind noch keine Streamer-Alerts aktiv.\n"
-                    "Aktivieren mit <code>/alert &lt;@username&gt;</code>.\n"
-                    + bf.footer(),
+                    bf.notice(
+                        bf.SEC_ADMIN,
+                        bf.AREA_ADMIN,
+                        "info",
+                        "Keine Live-Alerts",
+                        "Für diesen Chat sind noch keine Streamer-Alerts aktiv.\n"
+                        "Aktivieren mit <code>/alert &lt;@username&gt;</code>.",
+                    ),
                     parse_mode=ParseMode.HTML,
                 )
                 return
             lines = [
-                bf.eyebrow("🔔 LIVE-ALERTS · DIESER CHAT"),
+                bf.header(bf.SEC_ADMIN, "🔔 LIVE-ALERTS · DIESER CHAT"),
+                bf.kv_table([("ABOS", str(len(subscriptions)))]),
                 bf.rule(),
             ]
             for sub in subscriptions:
@@ -5083,10 +5335,15 @@ class TelegramBotService:
 
         if not target:
             await update.effective_message.reply_text(
-                "Verwendung:\n"
-                "• <code>/alert &lt;@username&gt;</code> – Live-Alert in diesem Chat aktivieren\n"
-                "• <code>/alert off &lt;@username&gt;</code> – Live-Alert deaktivieren\n"
-                "• <code>/alert list</code> – aktive Alerts anzeigen",
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    [
+                        "<code>/alert &lt;@username&gt;</code> — Live-Alert in diesem Chat aktivieren",
+                        "<code>/alert off &lt;@username&gt;</code> — Live-Alert deaktivieren",
+                        "<code>/alert list</code> — aktive Alerts anzeigen",
+                    ],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -5094,8 +5351,14 @@ class TelegramBotService:
         streamer = await asyncio.to_thread(get_streamer_by_id_or_username, target)
         if not streamer:
             await update.effective_message.reply_text(
-                f"Streamer <code>{html.escape(str(target).lstrip('@'))}</code> nicht gefunden.\n"
-                "Zuerst mit <code>/add &lt;username&gt;</code> anlegen.",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Streamer nicht gefunden",
+                    f"<code>{html.escape(str(target).lstrip('@'))}</code> wurde nicht gefunden.\n"
+                    "Zuerst mit <code>/add &lt;username&gt;</code> anlegen.",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -5108,9 +5371,21 @@ class TelegramBotService:
                 chat_id,
             )
             if removed:
-                msg = f"Live-Alert für {bf.handle(uname)} deaktiviert."
+                msg = bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "ok",
+                    "Live-Alert deaktiviert",
+                    f"▪ Live-Alert für {bf.handle(uname)} deaktiviert.",
+                )
             else:
-                msg = f"Für {bf.handle(uname)} war kein Live-Alert aktiv."
+                msg = bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "info",
+                    "Kein Alert aktiv",
+                    f"▪ Für {bf.handle(uname)} war kein Live-Alert aktiv.",
+                )
             await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
             return
 
@@ -5136,9 +5411,15 @@ class TelegramBotService:
                 f"Überwachung starten mit</i> <code>/track @{html.escape(uname)}</code>."
             )
         await update.effective_message.reply_text(
-            f"Live-Alert für {bf.handle(uname)} aktiviert."
-            f"{live_hint}"
-            f"{warning}",
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Live-Alert aktiviert",
+                f"▪ Live-Alert für {bf.handle(uname)} aktiviert."
+                f"{live_hint}"
+                f"{warning}",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -5155,9 +5436,11 @@ class TelegramBotService:
         args = context.args or []
         if not args:
             await update.effective_message.reply_text(
-                bf.eyebrow("📺 STREAM-URLS")
-                + "\n\nVerwendung: <code>/streamurl &lt;@username&gt;</code>\n"
-                + bf.footer(),
+                bf.usage(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    ["<code>/streamurl &lt;@username&gt;</code> — FLV-/HLS-URLs für VLC & Mediaplayer"],
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -5165,7 +5448,13 @@ class TelegramBotService:
         username = args[0].strip().lstrip("@").lower()
         if not username:
             await update.effective_message.reply_text(
-                "Ungültiger Username. Beispiel: <code>/streamurl @supergirl0584</code>",
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Ungültiger Username",
+                    "Beispiel: <code>/streamurl @supergirl0584</code>",
+                ),
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -5212,15 +5501,12 @@ class TelegramBotService:
 
         if not flv_url and not hls_url:
             err_hint = str(res.get("error") or "").strip()
-            msg_lines = [
-                bf.eyebrow("📺 STREAM-URLS"),
-                f"{bf.handle(username)} — aktuell sind keine FLV-/HLS-URLs verfügbar.",
-            ]
+            body = f"▪ {bf.handle(username)} — aktuell sind keine FLV-/HLS-URLs verfügbar."
             if err_hint:
-                msg_lines.append(f"<i>Grund: {html.escape(err_hint)}</i>")
-            msg_lines.append(f'<a href="{html.escape(join_url, quote=True)}">TikTok Live öffnen →</a>')
+                body += f"\n<i>Grund: {html.escape(err_hint)}</i>"
+            body += f"\n<a href=\"{html.escape(join_url, quote=True)}\">▶️ TikTok Live öffnen</a>"
             await update.effective_message.reply_text(
-                "\n".join(msg_lines),
+                bf.notice(bf.SEC_ADMIN, bf.AREA_ADMIN, "warn", "Keine Stream-URLs", body),
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
                 reply_markup=InlineKeyboardMarkup(
@@ -5250,17 +5536,20 @@ class TelegramBotService:
                 pass
 
         lines = [
-            bf.eyebrow("📺 STREAM-URLS (ON-DEMAND)"),
-            f"{bf.LIVE} · {bf.handle(username)}",
-            f"<b>{html.escape(display_name)}</b>",
+            bf.header(bf.SEC_ADMIN, "📺 STREAM-URLS"),
+            bf.blockquote(
+                f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
+            ),
         ]
         if title:
-            lines.append(f"▪ {html.escape(title)}")
+            lines.append(f"▪ <i>{html.escape(title)}</i>")
         if hls_url:
-            lines.append(f"\n<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
+            lines.append(f"<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
         if flv_url:
-            lines.append(f"\n<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
-        lines.append("\n<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+            lines.append(f"<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
+        lines.append(bf.rule())
+        lines.append("<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+        lines.append(bf.footer())
 
         rows: List[List[InlineKeyboardButton]] = [
             [InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]
@@ -5293,7 +5582,7 @@ class TelegramBotService:
         if not context.args or context.args[0].lower() not in ("whitelist", "public"):
             curr = await asyncio.to_thread(get_telegram_access_mode)
             await update.effective_message.reply_text(
-                bf.eyebrow("🔐 ZUGRIFFSMODUS")
+                bf.header(bf.SEC_ADMIN, "🔐 ZUGRIFFSMODUS")
                 + f"\n\nAktuell: <b>{curr.upper()}</b>\n\n"
                 "▪ <code>/mode whitelist</code> — nur freigeschaltete Personen\n"
                 "▪ <code>/mode public</code> — alle Nutzer als Viewer\n"
@@ -5305,7 +5594,13 @@ class TelegramBotService:
         new_mode = await asyncio.to_thread(set_telegram_access_mode, context.args[0].lower())
         self._log("INFO", f"Telegram-Zugriffsmodus geändert auf: {new_mode.upper()}")
         await update.effective_message.reply_text(
-            f"Zugriffsmodus: <b>{new_mode.upper()}</b>.",
+            bf.notice(
+                bf.SEC_ADMIN,
+                bf.AREA_ADMIN,
+                "ok",
+                "Zugriffsmodus geändert",
+                f"▪ Neu: <b>{new_mode.upper()}</b>",
+            ),
             parse_mode=ParseMode.HTML,
         )
 
