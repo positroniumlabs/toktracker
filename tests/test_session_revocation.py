@@ -282,6 +282,7 @@ class TestEpochRedisModeDeterminism(unittest.TestCase):
         def scenario():
             tg_id, _uid = _register_user(role="admin", is_allowed=1)
             global_before = get_session_epoch()
+            user_before = get_user_session_epoch(tg_id)
             try:
                 telegram_token = admin_auth_manager.create_session_token(telegram_id=tg_id)
                 delegated = admin_auth_manager.create_session_token(admin_label="delegated")
@@ -292,7 +293,9 @@ class TestEpochRedisModeDeterminism(unittest.TestCase):
                 self.assertIsNone(admin_auth_manager.verify_session_token(delegated))
                 self.assertIsNotNone(admin_auth_manager.verify_session_token(telegram_token))
             finally:
+                # Register + expliziter Bump haben global und user(tg_id) angefasst.
                 _restore_global_epoch(global_before)
+                _restore_user_epoch(tg_id, user_before)
 
         self._run_twice(scenario)
 
@@ -300,7 +303,9 @@ class TestEpochRedisModeDeterminism(unittest.TestCase):
         def scenario():
             tg_a, _ua = _register_user(role="admin", is_allowed=1)
             tg_b, _ub = _register_user(role="admin", is_allowed=1)
+            global_before = get_session_epoch()
             user_a_before = get_user_session_epoch(tg_a)
+            user_b_before = get_user_session_epoch(tg_b)
             try:
                 token_a = admin_auth_manager.create_session_token(telegram_id=tg_a)
                 token_b = admin_auth_manager.create_session_token(telegram_id=tg_b)
@@ -312,7 +317,9 @@ class TestEpochRedisModeDeterminism(unittest.TestCase):
                 self.assertIsNotNone(admin_auth_manager.verify_session_token(token_b))
                 self.assertIsNotNone(admin_auth_manager.verify_session_token(delegated))
             finally:
+                _restore_global_epoch(global_before)
                 _restore_user_epoch(tg_a, user_a_before)
+                _restore_user_epoch(tg_b, user_b_before)
 
         self._run_twice(scenario)
 
