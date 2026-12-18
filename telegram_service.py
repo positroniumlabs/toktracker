@@ -712,32 +712,25 @@ class TelegramBotService:
 
         started_at = datetime.now()
         text_lines = [
-            bf.header(bf.SEC_ALERT, "🔴 LIVE-ALERT"),
+            bf.header(bf.SEC_ALERT, "LIVE-ALERT"),
             bf.blockquote(
                 f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
             ),
         ]
         if title:
-            text_lines.append(f"▪ <i>{html.escape(title)}</i>")
-        text_lines.append(
-            bf.kv_table([("GESTARTET", started_at.strftime("%H:%M UHR"))])
-        )
-        text_lines.append(bf.rule())
-        text_lines.append(
-            f'<a href="{html.escape(join_url, quote=True)}">▶️ TikTok Live öffnen</a>'
-        )
+            text_lines.append(f"<i>{html.escape(title)}</i>")
         text_lines.append(bf.footer(started_at))
         text = "\n".join(text_lines)
 
         keyboard_rows: List[List[InlineKeyboardButton]] = [
-            [InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]
+            [InlineKeyboardButton("▶️ TikTok Live", url=join_url)]
         ]
         if flv_url or hls_url:
             stream_row: List[InlineKeyboardButton] = []
             if flv_url:
-                stream_row.append(InlineKeyboardButton("📺 FLV (VLC)", url=flv_url))
+                stream_row.append(InlineKeyboardButton("📺 FLV", url=flv_url))
             if hls_url:
-                stream_row.append(InlineKeyboardButton("📡 HLS (M3U8)", url=hls_url))
+                stream_row.append(InlineKeyboardButton("📡 HLS", url=hls_url))
             keyboard_rows.append(stream_row)
 
             tools_row: List[InlineKeyboardButton] = []
@@ -864,15 +857,14 @@ class TelegramBotService:
             await query.answer("Keine FLV/HLS-URLs verfügbar.", show_alert=True)
             return
 
-        lines = [bf.header(bf.SEC_ALERT, "📺 STREAM-URLS")]
+        lines = [bf.header(bf.SEC_ALERT, "STREAM-URLS")]
         if username:
             lines.append(bf.blockquote(f"{bf.LIVE} · {bf.handle(username)}"))
         if hls_url:
-            lines.append(f"<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
+            lines.append(f"<b>HLS (M3U8)</b>\n<code>{html.escape(hls_url)}</code>")
         if flv_url:
-            lines.append(f"<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
-        lines.append(bf.rule())
-        lines.append("<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+            lines.append(f"<b>FLV</b>\n<code>{html.escape(flv_url)}</code>")
+        lines.append("<i>VLC: Medien → Netzwerkstream öffnen</i>")
         lines.append(bf.footer())
 
         if query.message:
@@ -4327,12 +4319,11 @@ class TelegramBotService:
     async def _format_live_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers, source = await self._fetch_live_streamers()
         lines = [
-            bf.header(bf.SEC_PUBLIC, "🟢 LIVE JETZT"),
+            bf.header(bf.SEC_PUBLIC, "LIVE JETZT"),
             bf.kv_table(
                 [
                     ("LIVE", str(len(streamers))),
                     ("QUELLE", source),
-                    ("STAND", datetime.now().strftime("%d.%m.%Y %H:%M")),
                 ]
             ),
             bf.rule(),
@@ -4348,8 +4339,8 @@ class TelegramBotService:
                 safe_uname = html.escape(uname, quote=True)
                 lines.append(
                     f"{bf.LIVE} · <b>{html.escape(display)}</b> {bf.handle(uname)}\n"
-                    f"    👀 <code>{viewers:,}</code> Viewer · "
-                    f'<a href="https://www.tiktok.com/@{safe_uname}/live">Stream öffnen →</a>'
+                    f"    👀 <code>{viewers:,}</code> · "
+                    f'<a href="https://www.tiktok.com/@{safe_uname}/live">Öffnen →</a>'
                 )
 
         lines.append("\n" + bf.footer())
@@ -4378,7 +4369,7 @@ class TelegramBotService:
     def _format_streamers_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         streamers = get_all_streamers_summary()
         lines = [
-            bf.header(bf.SEC_PUBLIC, "📺 STREAMER-MONITOR"),
+            bf.header(bf.SEC_PUBLIC, "STREAMER-MONITOR"),
             bf.kv_table([("KANÄLE", str(len(streamers)))]),
             bf.rule(),
         ]
@@ -4432,12 +4423,12 @@ class TelegramBotService:
             s_id = streamer_row["id"]
             gifts = get_recent_whale_gifts(min_coins=1, streamer_id=s_id, limit=10)
             header = (
-                bf.header(bf.SEC_PUBLIC, "🎁 GIFT-TICKER")
+                bf.header(bf.SEC_PUBLIC, "GIFT-TICKER")
                 + f"\n{bf.handle(streamer_row['username'])} · {html.escape(streamer_row.get('display_name') or streamer_row['username'])}"
             )
         else:
             gifts = get_recent_whale_gifts(min_coins=100, limit=10)
-            header = bf.header(bf.SEC_PUBLIC, "🎁 GIFT-TICKER") + "\n<b>NETZWERKWEIT · ≥ 100 COINS</b>"
+            header = bf.header(bf.SEC_PUBLIC, "GIFT-TICKER") + "\n<b>NETZWERKWEIT · ≥ 100 COINS</b>"
 
         lines = [
             header,
@@ -5247,7 +5238,7 @@ class TelegramBotService:
         users = await asyncio.to_thread(list_telegram_users)
         mode = await asyncio.to_thread(get_telegram_access_mode)
         lines = [
-            bf.header(bf.SEC_ADMIN, "👥 NUTZERVERWALTUNG"),
+            bf.header(bf.SEC_ADMIN, "NUTZERVERWALTUNG"),
             bf.kv_table([("MODUS", mode.upper()), ("ERFASST", str(len(users)))]),
             bf.rule(),
         ]
@@ -5302,7 +5293,7 @@ class TelegramBotService:
                 )
                 return
             lines = [
-                bf.header(bf.SEC_ADMIN, "🔔 LIVE-ALERTS · DIESER CHAT"),
+                bf.header(bf.SEC_ADMIN, "LIVE-ALERTS · DIESER CHAT"),
                 bf.kv_table([("ABOS", str(len(subscriptions)))]),
                 bf.rule(),
             ]
@@ -5504,13 +5495,12 @@ class TelegramBotService:
             body = f"▪ {bf.handle(username)} — aktuell sind keine FLV-/HLS-URLs verfügbar."
             if err_hint:
                 body += f"\n<i>Grund: {html.escape(err_hint)}</i>"
-            body += f"\n<a href=\"{html.escape(join_url, quote=True)}\">▶️ TikTok Live öffnen</a>"
             await update.effective_message.reply_text(
                 bf.notice(bf.SEC_ADMIN, bf.AREA_ADMIN, "warn", "Keine Stream-URLs", body),
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
                 reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]]
+                    [[InlineKeyboardButton("▶️ TikTok Live", url=join_url)]]
                 ),
             )
             return
@@ -5536,29 +5526,28 @@ class TelegramBotService:
                 pass
 
         lines = [
-            bf.header(bf.SEC_ADMIN, "📺 STREAM-URLS"),
+            bf.header(bf.SEC_ADMIN, "STREAM-URLS"),
             bf.blockquote(
                 f"{bf.LIVE} · <b>{html.escape(display_name)}</b> {bf.handle(username)}"
             ),
         ]
         if title:
-            lines.append(f"▪ <i>{html.escape(title)}</i>")
+            lines.append(f"<i>{html.escape(title)}</i>")
         if hls_url:
-            lines.append(f"<b>HLS (M3U8):</b>\n<code>{html.escape(hls_url)}</code>")
+            lines.append(f"<b>HLS (M3U8)</b>\n<code>{html.escape(hls_url)}</code>")
         if flv_url:
-            lines.append(f"<b>FLV:</b>\n<code>{html.escape(flv_url)}</code>")
-        lines.append(bf.rule())
-        lines.append("<i>Tipp: In VLC unter „Medien → Netzwerkstream öffnen“ einfügen.</i>")
+            lines.append(f"<b>FLV</b>\n<code>{html.escape(flv_url)}</code>")
+        lines.append("<i>VLC: Medien → Netzwerkstream öffnen</i>")
         lines.append(bf.footer())
 
         rows: List[List[InlineKeyboardButton]] = [
-            [InlineKeyboardButton("▶️ TikTok Live öffnen", url=join_url)]
+            [InlineKeyboardButton("▶️ TikTok Live", url=join_url)]
         ]
         stream_row: List[InlineKeyboardButton] = []
         if flv_url:
-            stream_row.append(InlineKeyboardButton("📺 FLV (VLC)", url=flv_url))
+            stream_row.append(InlineKeyboardButton("📺 FLV", url=flv_url))
         if hls_url:
-            stream_row.append(InlineKeyboardButton("📡 HLS (M3U8)", url=hls_url))
+            stream_row.append(InlineKeyboardButton("📡 HLS", url=hls_url))
         if stream_row:
             rows.append(stream_row)
         if public_base_url and cache_id > 0:
@@ -5582,7 +5571,7 @@ class TelegramBotService:
         if not context.args or context.args[0].lower() not in ("whitelist", "public"):
             curr = await asyncio.to_thread(get_telegram_access_mode)
             await update.effective_message.reply_text(
-                bf.header(bf.SEC_ADMIN, "🔐 ZUGRIFFSMODUS")
+                bf.header(bf.SEC_ADMIN, "ZUGRIFFSMODUS")
                 + f"\n\nAktuell: <b>{curr.upper()}</b>\n\n"
                 "▪ <code>/mode whitelist</code> — nur freigeschaltete Personen\n"
                 "▪ <code>/mode public</code> — alle Nutzer als Viewer\n"

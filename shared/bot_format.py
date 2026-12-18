@@ -33,7 +33,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 BRAND = "TT-INTELLIGENCE"
 BRAND_SHORT = "TT-I"
-RULE = "────────────────────────"
+RULE = "─────────────────"
 TELEGRAM_LIMIT = 4096
 
 # Erlaubte Status-Glyphen
