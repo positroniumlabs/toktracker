@@ -53,10 +53,20 @@ class TestRateLimit(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.allowed)
 
     async def test_fail_open_when_bus_is_unavailable(self):
+        # Default-Verhalten (fail_closed=False): Bus-Ausfall lässt durch.
         with mock.patch("shared.ratelimit.get_bus", side_effect=RuntimeError("bus down")):
             result = await check_rate_limit(self.bucket, self.identifier, 1, 60)
         self.assertTrue(result.allowed)
         self.assertEqual(result.hits, 0)
+
+    async def test_fail_closed_when_bus_is_unavailable(self):
+        # Auth-Endpunkte nutzen fail_closed=True: Bus-Ausfall blockiert,
+        # damit ein blockiertes Backend keine Brute-Force-Angriffe freigibt.
+        with mock.patch("shared.ratelimit.get_bus", side_effect=RuntimeError("bus down")):
+            result = await check_rate_limit(self.bucket, self.identifier, 1, 60, fail_closed=True)
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.hits, 2)  # limit + 1
+        self.assertEqual(result.retry_after, 60)
 
 
 class TestBusCounter(unittest.IsolatedAsyncioTestCase):

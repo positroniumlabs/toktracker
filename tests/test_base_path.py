@@ -144,6 +144,16 @@ class TestBasePathDeployment(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<base href="/"', res.text)
         self.assertNotIn('<base href="/evil/"', res.text)
 
+    async def test_miniapp_api_404_applies_under_prefix(self):
+        # Der MiniApp-404-Guard greift nach dem Entfernen des Präfix.
+        path = "/track/api/miniapp/auth/status"
+        with patch.object(config, "miniapp_enabled", False):
+            res = await self.client.get(path, headers=self.prefixed(path))
+            self.assertEqual(res.status_code, 404)
+        with patch.object(config, "miniapp_enabled", True):
+            res = await self.client.get(path, headers=self.prefixed(path))
+            self.assertNotEqual(res.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

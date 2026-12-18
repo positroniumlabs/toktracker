@@ -227,13 +227,13 @@ def api_render_collage(payload: CollageRenderRequest):
             )
             for view in views
         ]
-        cols, rows = _parse_layout(payload.layout)
-        if not cols or not rows:
-            cols, rows = infer_grid(len(tiles))
+        layout_cols, layout_rows = _parse_layout(payload.layout)
+        if not layout_cols or not layout_rows:
+            layout_cols, layout_rows = infer_grid(len(tiles))
         collage = build_chart_collage(
             tiles=tiles,
-            rows=rows,
-            cols=cols,
+            rows=layout_rows,
+            cols=layout_cols,
             title=clean_title,
             force_refresh=bool(payload.force_refresh),
         )

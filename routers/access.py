@@ -30,6 +30,7 @@ from shared.permissions import (
     ROLE_PERMISSIONS,
     normalize_role,
     resolve_permissions,
+    role_priority,
     session_permissions,
 )
 
@@ -60,16 +61,30 @@ def api_get_telegram_users():
     "/api/telegram/users",
     tags=["Telegram Bot API"],
     summary="Fügt einen Telegram-Nutzer per ID oder @username zur Whitelist hinzu oder ändert seine Rolle",
-    dependencies=[Depends(require_permission(PERM_USERS_MANAGE))],
 )
 @router.post(
     "/api/v1/telegram/users",
     tags=["Telegram Bot API"],
     summary="Fügt einen Telegram-Nutzer per ID oder @username zur Whitelist hinzu oder ändert seine Rolle",
-    dependencies=[Depends(require_permission(PERM_USERS_MANAGE))],
 )
-def api_upsert_telegram_user(payload: TelegramUserPermissionRequest):
+def api_upsert_telegram_user(
+    payload: TelegramUserPermissionRequest,
+    session_payload: Dict[str, Any] = Depends(require_permission(PERM_USERS_MANAGE)),
+):
     init_db()
+    target_row = get_telegram_user_by_identifier(payload.identifier)
+    if target_row is not None:
+        actor_record_id = _session_user_id(session_payload)
+        if actor_record_id is not None and int(target_row["id"]) == actor_record_id:
+            role_changed = normalize_role(payload.role) != normalize_role(target_row.get("role"))
+            status_changed = int(payload.is_allowed) != int(target_row.get("is_allowed") or 0)
+            if role_changed or status_changed:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Eigene Rolle oder Status können nicht geändert werden. Bitte einen anderen Admin verwenden.",
+                )
+        _assert_can_manage_target(session_payload, target_row)
+    _assert_can_grant_role(session_payload, payload.role)
     try:
         user_row = upsert_telegram_user_permission(
             identifier=payload.identifier,
@@ -135,6 +150,38 @@ def _session_user_id(payload: Optional[Dict[str, Any]]) -> Optional[int]:
         return int(user_row["id"]) if user_row else None
     except Exception:
         return None
+
+
+def _assert_can_manage_target(session_payload: Dict[str, Any], target_row: Dict[str, Any]) -> None:
+    """Admin-Ziel- und Rollenhierarchie-Guard für ein bestehendes Zielkonto."""
+    actor_role = normalize_role(session_payload.get("role"))
+    target_role = normalize_role(target_row.get("role"))
+    if target_role == ROLE_ADMIN and actor_role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Administratoren dürfen nur Administratoren verwalten.",
+        )
+    if role_priority(target_role) > role_priority(actor_role):
+        raise HTTPException(
+            status_code=403,
+            detail="Konten mit einer höheren Rolle können nicht verwaltet werden.",
+        )
+
+
+def _assert_can_grant_role(session_payload: Dict[str, Any], requested_role: str) -> None:
+    """Rollenhierarchie beim Vergeben: nur Admins vergeben admin, niemand eine höhere Rolle als die eigene."""
+    actor_role = normalize_role(session_payload.get("role"))
+    clean_requested = normalize_role(requested_role)
+    if clean_requested == ROLE_ADMIN and actor_role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Die Administrator-Rolle darf nur von Administratoren vergeben werden.",
+        )
+    if role_priority(clean_requested) > role_priority(actor_role):
+        raise HTTPException(
+            status_code=403,
+            detail="Es kann keine Rolle vergeben werden, die höher ist als die eigene.",
+        )
 
 
 @router.get(
@@ -226,16 +273,30 @@ def api_update_telegram_user_permissions(
     "/api/telegram/users/{record_id}",
     tags=["Telegram Bot API"],
     summary="Entfernt einen Telegram-Nutzer aus der Datenbank",
-    dependencies=[Depends(require_permission(PERM_USERS_MANAGE))],
 )
 @router.delete(
     "/api/v1/telegram/users/{record_id}",
     tags=["Telegram Bot API"],
     summary="Entfernt einen Telegram-Nutzer aus der Datenbank",
-    dependencies=[Depends(require_permission(PERM_USERS_MANAGE))],
 )
-def api_delete_telegram_user(record_id: int):
+def api_delete_telegram_user(
+    record_id: int,
+    session_payload: Dict[str, Any] = Depends(require_permission(PERM_USERS_MANAGE)),
+):
     init_db()
+    user_row = get_telegram_user_by_id(record_id)
+    if not user_row:
+        raise HTTPException(status_code=404, detail="Telegram-Nutzer nicht gefunden.")
+
+    actor_record_id = _session_user_id(session_payload)
+    if actor_record_id is not None and actor_record_id == record_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Das eigene Konto kann nicht gelöscht werden. Bitte einen anderen Admin verwenden.",
+        )
+
+    _assert_can_manage_target(session_payload, user_row)
+
     deleted = delete_telegram_user(record_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Telegram-Nutzer nicht gefunden.")

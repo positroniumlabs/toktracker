@@ -45,6 +45,19 @@ end
 return current
 """
 
+LUA_CAS_KV = """
+local current = redis.call("get", KEYS[1])
+if (ARGV[1] == "" and not current) or current == ARGV[1] then
+    if tonumber(ARGV[3]) > 0 then
+        redis.call("set", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+    else
+        redis.call("set", KEYS[1], ARGV[2])
+    end
+    return 1
+end
+return 0
+"""
+
 
 class RedisBus(BaseBus):
     """
@@ -275,6 +288,11 @@ class RedisBus(BaseBus):
         client = self._get_sync_client()
         res = client.eval(LUA_INCR_KV, 1, key, str(int(ttl or 0)))
         return int(res)
+
+    def cas_kv_sync(self, key: str, expected: str, value: str, ttl: Optional[int] = None) -> bool:
+        client = self._get_sync_client()
+        res = client.eval(LUA_CAS_KV, 1, key, expected, value, str(int(ttl or 0)))
+        return int(res) == 1
 
     async def scan_keys(self, pattern: str) -> List[str]:
         await self.connect()

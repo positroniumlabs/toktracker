@@ -429,16 +429,17 @@
         tbody.innerHTML = challenges.map(c => {
             const st = (c.status || "pending").toLowerCase();
             const badgeClass = st === "approved" || st === "consumed" ? "status-badge-ok" : (st === "rejected" ? "status-badge-err" : "status-badge-redirect");
-            const relTime = formatTime(new Date((c.created_at || 0) * 1000).toLocaleTimeString("de-DE"));
+            const created = formatTime(new Date((c.created_at || 0) * 1000).toLocaleTimeString("de-DE"));
+            const expires = formatTime(new Date((c.expires_at || 0) * 1000).toLocaleTimeString("de-DE"));
 
             return `
                 <tr>
-                    <td class="hide-sm" style="font-family: var(--font-mono); font-size: 11px;">${escapeHtml(c.id || "")}</td>
-                    <td style="font-family: var(--font-mono); font-weight: 800; font-size: 14px; letter-spacing: 2px; color: #f59e0b;">${escapeHtml(c.code || "******")}</td>
-                    <td><span class="${badgeClass}">${st.toUpperCase()}</span></td>
+                    <td><span class="${badgeClass}">${escapeHtml(st.toUpperCase())}</span></td>
                     <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(c.client_info || "-")}</td>
                     <td style="color: #10b981; font-weight: 700;">${escapeHtml(c.admin_label || "-")}</td>
-                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${relTime}</td>
+                    <td>${escapeHtml(c.attempts || 0)}</td>
+                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(created)}</td>
+                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(expires)}</td>
                 </tr>
             `;
         }).join("");

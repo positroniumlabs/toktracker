@@ -32,6 +32,7 @@ from typing import List, Optional, Sequence, Tuple
 from shared.chart_image import (
     IMAGE_HEIGHT,
     IMAGE_WIDTH,
+    ChartImage,
     ChartImageError,
     _font,
     build_chart_image,
@@ -492,7 +493,7 @@ def _collage_caption(
 
 
 def _render_collage(
-    images: Sequence[object],
+    images: Sequence[ChartImage],
     tiles: Sequence[CollageTile],
     rows: int,
     cols: int,

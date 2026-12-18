@@ -41,6 +41,8 @@
     let authRole = "anonymous";
     let authUser = null;
     let sessionToken = localStorage.getItem("toktracker_admin_token") || "";
+    let otpChallengeId = "";
+    let otpClientToken = "";
     let cachedStreamers = [];
     let selectedAnalyticsStreamer = "all";
     let analyticsMetric = "both";
@@ -3266,10 +3268,15 @@
             elements.btnRequestOtp.disabled = true;
             try {
                 const res = await fetch("api/miniapp/auth/request_otp", { method: "POST" });
-                if (res.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.ok && data.challenge_id && data.client_token) {
+                    otpChallengeId = data.challenge_id;
+                    otpClientToken = data.client_token;
                     showToast("Code an hinterlegte Admins in Telegram gesendet!", "success");
                 } else {
-                    showToast("Fehler beim Code-Versand", "error");
+                    otpChallengeId = "";
+                    otpClientToken = "";
+                    showToast(data.detail || "Fehler beim Code-Versand", "error");
                 }
             } catch (e) {
                 showToast("Netzwerkfehler", "error");
@@ -3286,13 +3293,21 @@
                 showToast("Bitte Code eingeben", "error");
                 return;
             }
+            if (!otpChallengeId || !otpClientToken) {
+                showToast("Bitte zuerst einen neuen Code anfordern", "error");
+                return;
+            }
             triggerHaptic("heavy");
             elements.btnSubmitOtp.disabled = true;
             try {
                 const res = await fetch("api/miniapp/auth/verify_otp", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ code: code })
+                    body: JSON.stringify({
+                        code: code,
+                        challenge_id: otpChallengeId,
+                        client_token: otpClientToken
+                    })
                 });
                 if (res.ok) {
                     const data = await res.json();
@@ -3302,6 +3317,8 @@
                     authUser = { username: data.admin_label };
                     showToast("Erfolgreich als Admin angemeldet!");
                     elements.otpCodeInput.value = "";
+                    otpChallengeId = "";
+                    otpClientToken = "";
                     updateAdminUI();
                     updateRadarAuthUI();
                 } else {

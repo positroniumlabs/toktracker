@@ -4,78 +4,148 @@ import hmac
 import json
 import logging
 import secrets
+import threading
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import PREFIX_AUTH_CHALLENGE
 from shared.database import list_telegram_users
 from shared.permissions import ROLE_ADMIN, ROLE_VIEWER, is_valid_role, normalize_role
+from shared.session_revocation import get_session_epoch, get_user_session_epoch
 
 logger = logging.getLogger("toktracker.auth")
 
+_ABORT = object()
+
 
 class AdminAuthManager:
-    """
-    Verwaltet Telegram-basierte Admin-Logins (6-stelliger Einmal-Code / OTP sowie
-    1-Klick-Freigabe per Telegram Inline-Button) und signierte Admin-Session-Cookies.
-    Unterstützt sowohl Redis (verteilt über Microservices) als auch Memory-Fallback.
-    """
+    """Verwaltet Telegram-Login-Challenges und signierte Session-Cookies."""
 
     COOKIE_NAME = "toktracker_admin_session"
-    CHALLENGE_TTL_SECONDS = 600  # 10 Minuten Gültigkeit
-    SESSION_TTL_SECONDS = 86400 * 7  # Standard: 7 Tage (ohne Zugriffssperre)
-    SESSION_TTL_GATED_SECONDS = 86400  # während ACCESS_GATE=whitelist: 24 Stunden
-    MAX_CODE_ATTEMPTS = 5  # Fehlversuche pro Challenge, danach gesperrt
+    CHALLENGE_TTL_SECONDS = 600
+    SESSION_TTL_SECONDS = 86400 * 7
+    SESSION_TTL_GATED_SECONDS = 86400
+    DELEGATED_SESSION_TTL_SECONDS = 3600
+    MAX_CODE_ATTEMPTS = 5
 
     def __init__(self) -> None:
-        self._memory_challenges: Dict[str, Dict[str, Any]] = {}
+        self._memory_challenges: Dict[str, str] = {}
+        self._memory_lock = threading.RLock()
         self.bus = get_bus()
 
+    @staticmethod
+    def _serialize_challenge(challenge: Dict[str, Any]) -> str:
+        return json.dumps(challenge, default=str, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _secret_digest(purpose: str, challenge_id: str, value: str) -> str:
+        message = f"{purpose}:{challenge_id}:{value}".encode("utf-8")
+        return hmac.new(config.session_secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _decode_challenge(raw: str) -> Optional[Dict[str, Any]]:
+        try:
+            challenge = json.loads(raw)
+            if not isinstance(challenge, dict):
+                return None
+            if float(challenge.get("expires_at", 0)) <= time.time():
+                return None
+            return challenge
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    @staticmethod
+    def _challenge_ttl(challenge: Dict[str, Any]) -> int:
+        return max(1, int(float(challenge.get("expires_at", 0)) - time.time()))
+
     def _cleanup_memory_expired(self) -> None:
-        now = time.time()
-        expired = [cid for cid, ch in self._memory_challenges.items() if ch.get("expires_at", 0) < now]
-        for cid in expired:
-            self._memory_challenges.pop(cid, None)
+        with self._memory_lock:
+            for cid, raw in list(self._memory_challenges.items()):
+                if self._decode_challenge(raw) is None:
+                    self._memory_challenges.pop(cid, None)
 
-    def _save_challenge(self, ch: Dict[str, Any]) -> None:
-        cid = ch["challenge_id"]
+    def _save_challenge(self, challenge: Dict[str, Any]) -> None:
+        cid = str(challenge["challenge_id"])
+        raw = self._serialize_challenge(challenge)
         if config.has_redis:
-            self.bus.set_kv_sync(f"{PREFIX_AUTH_CHALLENGE}{cid}", json.dumps(ch, default=str), ttl=self.CHALLENGE_TTL_SECONDS)
+            self.bus.set_kv_sync(
+                f"{PREFIX_AUTH_CHALLENGE}{cid}",
+                raw,
+                ttl=self._challenge_ttl(challenge),
+            )
         else:
-            self._cleanup_memory_expired()
-            self._memory_challenges[cid] = ch
+            with self._memory_lock:
+                self._cleanup_memory_expired()
+                self._memory_challenges[cid] = raw
 
-    def _load_challenge(self, cid: str) -> Optional[Dict[str, Any]]:
+    def _load_challenge_record(self, cid: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
         if config.has_redis:
             raw = self.bus.get_kv_sync(f"{PREFIX_AUTH_CHALLENGE}{cid}")
-            if not raw:
-                return None
-            try:
-                return json.loads(raw)
-            except Exception:
-                return None
         else:
-            self._cleanup_memory_expired()
-            return self._memory_challenges.get(cid)
+            with self._memory_lock:
+                self._cleanup_memory_expired()
+                raw = self._memory_challenges.get(cid)
+        if not raw:
+            return None, None
+        challenge = self._decode_challenge(raw)
+        if challenge is None:
+            return None, None
+        return raw, challenge
+
+    def _load_challenge(self, cid: str) -> Optional[Dict[str, Any]]:
+        return self._load_challenge_record(cid)[1]
 
     def _list_active_challenges(self) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+        raw_items: List[str] = []
         if config.has_redis:
-            keys = self.bus.scan_keys_sync(f"{PREFIX_AUTH_CHALLENGE}*")
-            for k in keys:
-                raw = self.bus.get_kv_sync(k)
+            for key in self.bus.scan_keys_sync(f"{PREFIX_AUTH_CHALLENGE}*"):
+                raw = self.bus.get_kv_sync(key)
                 if raw:
-                    try:
-                        items.append(json.loads(raw))
-                    except Exception:
-                        pass
+                    raw_items.append(raw)
         else:
-            self._cleanup_memory_expired()
-            items = list(self._memory_challenges.values())
+            with self._memory_lock:
+                self._cleanup_memory_expired()
+                raw_items = list(self._memory_challenges.values())
+
+        items = []
+        for raw in raw_items:
+            challenge = self._decode_challenge(raw)
+            if challenge is not None:
+                items.append(challenge)
         return items
+
+    def _cas_challenge(self, cid: str, expected: str, challenge: Dict[str, Any]) -> bool:
+        raw = self._serialize_challenge(challenge)
+        if config.has_redis:
+            return self.bus.cas_kv_sync(
+                f"{PREFIX_AUTH_CHALLENGE}{cid}",
+                expected,
+                raw,
+                ttl=self._challenge_ttl(challenge),
+            )
+        with self._memory_lock:
+            if self._memory_challenges.get(cid) != expected:
+                return False
+            if self._decode_challenge(expected) is None:
+                self._memory_challenges.pop(cid, None)
+                return False
+            self._memory_challenges[cid] = raw
+            return True
+
+    def _update_challenge(self, cid: str, updater: Callable[[Dict[str, Any]], Any]) -> Any:
+        for _ in range(8):
+            raw, challenge = self._load_challenge_record(cid)
+            if raw is None or challenge is None:
+                return None
+            result = updater(challenge)
+            if result is _ABORT:
+                return None
+            if self._cas_challenge(cid, raw, challenge):
+                return result
+        return None
 
     def create_challenge(
         self,
@@ -84,19 +154,21 @@ class AdminAuthManager:
     ) -> Dict[str, Any]:
         challenge_id = secrets.token_hex(16)
         code = f"{secrets.randbelow(900000) + 100000}"
+        client_token = secrets.token_urlsafe(32)
         now = time.time()
         challenge = {
             "challenge_id": challenge_id,
-            "code": code,
+            "code_hash": self._secret_digest("otp", challenge_id, code),
+            "client_token_hash": self._secret_digest("client", challenge_id, client_token),
             "created_at": now,
             "expires_at": now + self.CHALLENGE_TTL_SECONDS,
-            "status": "pending",  # pending | approved | rejected | consumed | locked
+            "status": "pending",
             "attempts": 0,
             "admin_label": admin_label,
             "client_info": client_info,
         }
         self._save_challenge(challenge)
-        return challenge
+        return {**challenge, "code": code, "client_token": client_token}
 
     def get_latest_pending_challenge(self) -> Optional[Dict[str, Any]]:
         pending = [ch for ch in self._list_active_challenges() if ch.get("status") == "pending"]
@@ -106,94 +178,102 @@ class AdminAuthManager:
         return pending[0]
 
     def approve_challenge(self, challenge_id: str, admin_label: str) -> Optional[Dict[str, Any]]:
-        ch = self._load_challenge(challenge_id)
-        if not ch or ch.get("status") not in ("pending", "approved"):
-            return None
-        ch["status"] = "approved"
-        ch["admin_label"] = admin_label
-        self._save_challenge(ch)
-        return ch
+        def _approve(challenge: Dict[str, Any]) -> Any:
+            if challenge.get("status") not in ("pending", "approved"):
+                return _ABORT
+            challenge["status"] = "approved"
+            challenge["admin_label"] = admin_label
+            return dict(challenge)
+
+        return self._update_challenge(challenge_id, _approve)
 
     def reject_challenge(self, challenge_id: str, admin_label: str) -> Optional[Dict[str, Any]]:
-        ch = self._load_challenge(challenge_id)
-        if not ch:
-            return None
-        ch["status"] = "rejected"
-        ch["admin_label"] = admin_label
-        self._save_challenge(ch)
-        return ch
+        def _reject(challenge: Dict[str, Any]) -> Any:
+            status = challenge.get("status")
+            if status == "rejected":
+                return dict(challenge)
+            if status not in ("pending", "approved"):
+                return _ABORT
+            challenge["status"] = "rejected"
+            challenge["admin_label"] = admin_label
+            return dict(challenge)
+
+        return self._update_challenge(challenge_id, _reject)
 
     def get_recent_challenges(self, limit: int = 25) -> List[Dict[str, Any]]:
+        """Liefert ausschließlich nicht-secretische Challenge-Metadaten für Diagnostics."""
+        fields = ("status", "created_at", "expires_at", "attempts", "admin_label", "client_info")
         items = self._list_active_challenges()
         items.sort(key=lambda c: c.get("created_at", 0), reverse=True)
-        return items[:limit]
+        return [{key: ch.get(key) for key in fields if key in ch} for ch in items[:limit]]
 
-    def poll_challenge(self, challenge_id: str) -> Dict[str, Any]:
-        ch = self._load_challenge(challenge_id)
-        if not ch:
-            return {"status": "expired"}
-        status = ch.get("status", "pending")
-        if status == "approved":
-            ch["status"] = "consumed"
-            self._save_challenge(ch)
-            return {
-                "status": "approved",
-                "admin_label": ch.get("admin_label") or "telegram_admin",
-                "attempts": int(ch.get("attempts") or 0),
-            }
-        return {"status": status, "attempts": int(ch.get("attempts") or 0)}
+    def _client_token_valid(self, challenge: Dict[str, Any], client_token: Optional[str]) -> bool:
+        expected = str(challenge.get("client_token_hash") or "")
+        if not expected or not client_token:
+            return False
+        cid = str(challenge.get("challenge_id") or "")
+        candidate = self._secret_digest("client", cid, client_token)
+        return hmac.compare_digest(expected, candidate)
+
+    def poll_challenge(self, challenge_id: str, client_token: Optional[str] = None) -> Dict[str, Any]:
+        def _poll(challenge: Dict[str, Any]) -> Dict[str, Any]:
+            if not self._client_token_valid(challenge, client_token):
+                return {"status": "unauthorized"}
+            status = str(challenge.get("status") or "pending")
+            if status == "approved":
+                challenge["status"] = "consumed"
+                return {
+                    "status": "approved",
+                    "admin_label": challenge.get("admin_label") or "telegram_admin",
+                    "attempts": int(challenge.get("attempts") or 0),
+                }
+            return {"status": status, "attempts": int(challenge.get("attempts") or 0)}
+
+        result = self._update_challenge(challenge_id, _poll)
+        return result if isinstance(result, dict) else {"status": "expired"}
 
     def _is_code_challenge_open(self, challenge: Dict[str, Any]) -> bool:
         return str(challenge.get("status")) in ("pending", "approved")
 
-    def _register_failed_attempt(self, challenge: Dict[str, Any]) -> None:
-        """Zählt einen Fehlversuch und sperrt die Challenge ab MAX_CODE_ATTEMPTS."""
-        attempts = int(challenge.get("attempts") or 0) + 1
-        challenge["attempts"] = attempts
-        if attempts >= self.MAX_CODE_ATTEMPTS:
-            challenge["status"] = "locked"
-            logger.warning(
-                "Login-Challenge %s nach %s Fehlversuchen gesperrt.",
-                challenge.get("challenge_id"),
-                attempts,
-            )
-        self._save_challenge(challenge)
-
-    def verify_code(self, code: str, challenge_id: Optional[str] = None) -> Optional[str]:
+    def verify_code(
+        self,
+        code: str,
+        challenge_id: Optional[str] = None,
+        client_token: Optional[str] = None,
+    ) -> Optional[str]:
         clean_code = (code or "").strip().replace(" ", "")
-        if not clean_code:
+        if not clean_code or not challenge_id or not client_token:
             return None
 
-        # Fallback auf ADMIN_PASSWORD aus .env
-        if config.admin_password and hmac.compare_digest(clean_code, config.admin_password):
+        def _verify(challenge: Dict[str, Any]) -> Any:
+            if not self._client_token_valid(challenge, client_token):
+                return _ABORT
+            if not self._is_code_challenge_open(challenge):
+                return _ABORT
+
+            cid = str(challenge.get("challenge_id") or challenge_id)
+            expected = str(challenge.get("code_hash") or "")
+            candidate = self._secret_digest("otp", cid, clean_code)
+            if expected and hmac.compare_digest(expected, candidate):
+                challenge["status"] = "consumed"
+                return str(challenge.get("admin_label") or "telegram_admin")
+
+            attempts = int(challenge.get("attempts") or 0) + 1
+            challenge["attempts"] = attempts
+            if attempts >= self.MAX_CODE_ATTEMPTS:
+                challenge["status"] = "locked"
+                logger.warning("Login-Challenge %s nach %s Fehlversuchen gesperrt.", cid, attempts)
+            return None
+
+        result = self._update_challenge(challenge_id, _verify)
+        return str(result) if result else None
+
+    def verify_admin_password(self, password: str) -> Optional[str]:
+        clean_password = (password or "").strip()
+        if config.admin_password and hmac.compare_digest(
+            clean_password.encode("utf-8"), config.admin_password.encode("utf-8")
+        ):
             return "env_admin"
-
-        checked_ids = set()
-        if challenge_id:
-            ch = self._load_challenge(challenge_id)
-            if ch and self._is_code_challenge_open(ch):
-                checked_ids.add(str(ch.get("challenge_id")))
-                if hmac.compare_digest(str(ch.get("code", "")), clean_code):
-                    ch["status"] = "consumed"
-                    self._save_challenge(ch)
-                    return str(ch.get("admin_label") or "telegram_admin")
-                self._register_failed_attempt(ch)
-
-        # Fallback: Der Code kann zu einer der offenen Challenges gehören
-        # (Challenge-ID ist dem Client nicht immer bekannt). Ohne Versuchs-
-        # zaehlung waere MAX_CODE_ATTEMPTS hier wirkungslos - Brute-Force
-        # duerfte unbegrenzt gegen alle offenen Challenges raten.
-        for ch in self._list_active_challenges():
-            if not self._is_code_challenge_open(ch):
-                continue
-            if str(ch.get("challenge_id")) in checked_ids:
-                continue
-            if hmac.compare_digest(str(ch.get("code", "")), clean_code):
-                ch["status"] = "consumed"
-                self._save_challenge(ch)
-                return str(ch.get("admin_label") or "telegram_admin")
-            self._register_failed_attempt(ch)
-
         return None
 
     def verify_telegram_auth(self, auth_data: Dict[str, Any]) -> Tuple[bool, Optional[str], Optional[str]]:
@@ -230,7 +310,9 @@ class AdminAuthManager:
             hashlib.sha256,
         ).hexdigest()
 
-        if not hmac.compare_digest(computed_hash, received_hash):
+        if not hmac.compare_digest(
+            computed_hash.encode("ascii"), received_hash.encode("utf-8")
+        ):
             return False, "Ungültige kryptografische Signatur", None
 
         telegram_id = auth_data.get("id")
@@ -239,7 +321,6 @@ class AdminAuthManager:
         return True, None, user_identifier
 
     def session_ttl_seconds(self) -> int:
-        """Kürzere Sessions, solange die Zugriffssperre aktiv ist."""
         return self.SESSION_TTL_GATED_SECONDS if config.has_access_gate else self.SESSION_TTL_SECONDS
 
     def create_session_token(
@@ -249,21 +330,33 @@ class AdminAuthManager:
         is_allowed: bool = True,
         telegram_id: Optional[int] = None,
     ) -> str:
-        # Unbekannte Rollen werden fail-closed als Viewer behandelt.
         clean_role = normalize_role(role) if is_valid_role(role) else ROLE_VIEWER
+        clean_telegram_id: Optional[int] = None
+        if telegram_id is not None:
+            try:
+                clean_telegram_id = int(telegram_id)
+            except (TypeError, ValueError):
+                pass
+
+        now = int(time.time())
+        ttl = (
+            self.session_ttl_seconds()
+            if clean_telegram_id is not None
+            else self.DELEGATED_SESSION_TTL_SECONDS
+        )
         payload = {
             "sub": admin_label,
             "role": clean_role,
             "is_allowed": is_allowed,
-            "iat": int(time.time()),
-            "exp": int(time.time()) + self.session_ttl_seconds(),
+            "iat": now,
+            "exp": now + ttl,
             "nonce": secrets.token_hex(8),
         }
-        if telegram_id is not None:
-            try:
-                payload["telegram_id"] = int(telegram_id)
-            except (TypeError, ValueError):
-                pass
+        if clean_telegram_id is not None:
+            payload["telegram_id"] = clean_telegram_id
+            payload["user_epoch"] = get_user_session_epoch(clean_telegram_id)
+        else:
+            payload["epoch"] = get_session_epoch()
         raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         b64_payload = base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
         sig = hmac.new(
@@ -288,7 +381,13 @@ class AdminAuthManager:
             padding = "=" * (-len(b64_payload) % 4)
             raw_bytes = base64.urlsafe_b64decode(b64_payload + padding)
             payload = json.loads(raw_bytes.decode("utf-8"))
-            if int(payload.get("exp", 0)) < int(time.time()):
+            if int(payload.get("exp", 0)) <= int(time.time()):
+                return None
+            if payload.get("telegram_id") is not None:
+                telegram_id = int(payload["telegram_id"])
+                if int(payload.get("user_epoch", -1)) != get_user_session_epoch(telegram_id):
+                    return None
+            elif int(payload.get("epoch", -1)) != get_session_epoch():
                 return None
             payload.setdefault("role", ROLE_VIEWER)
             payload.setdefault("is_allowed", True)
@@ -316,13 +415,23 @@ class AdminAuthManager:
                 data_check_string.encode("utf-8"),
                 hashlib.sha256,
             ).hexdigest()
-
             if not hmac.compare_digest(received_hash, expected_hash):
+                return None
+
+            auth_date = int(parsed.get("auth_date", 0))
+            now = int(time.time())
+            if (now - auth_date) > 86400 or (auth_date - now) > 300:
                 return None
 
             user_raw = parsed.get("user")
             user_data = json.loads(user_raw) if user_raw else {}
-            auth_date = int(parsed.get("auth_date", 0))
+            if not isinstance(user_data, dict):
+                return None
+            replay_digest = hashlib.sha256(init_data.encode("utf-8")).hexdigest()
+            replay_ttl = max(1, 86400 - max(0, now - auth_date))
+            hits = self.bus.incr_kv_sync(f"tt:auth:webapp_replay:{replay_digest}", ttl=replay_ttl)
+            if hits != 1:
+                return None
 
             return {
                 "user": user_data,
@@ -334,39 +443,27 @@ class AdminAuthManager:
             return None
 
     def is_admin_user(self, telegram_id: Optional[int] = None, username: Optional[str] = None) -> bool:
-        clean_uname = (username or "").strip().lstrip("@").lower()
+        if telegram_id is None:
+            return False
+        try:
+            tid = int(telegram_id)
+        except (ValueError, TypeError):
+            return False
 
-        if telegram_id is not None:
-            try:
-                tid = int(telegram_id)
-                if tid in config.env_allowed_telegram_ids:
-                    return True
-            except (ValueError, TypeError):
-                pass
-
-        if clean_uname and clean_uname in config.env_allowed_telegram_usernames:
+        if tid in config.env_allowed_telegram_ids:
             return True
 
         try:
-            users = list_telegram_users()
-            for u in users:
-                u_tid = u.get("telegram_id")
-                u_uname = str(u.get("username") or "").strip().lstrip("@").lower()
-                is_allowed = int(u.get("is_allowed", 0)) == 1
-                is_admin = normalize_role(u.get("role")) == ROLE_ADMIN
-
-                if is_allowed and is_admin:
-                    if telegram_id is not None and u_tid:
-                        try:
-                            if int(u_tid) == int(telegram_id):
-                                return True
-                        except (ValueError, TypeError):
-                            pass
-                    if clean_uname and u_uname and clean_uname == u_uname:
-                        return True
+            for user in list_telegram_users():
+                user_tid = user.get("telegram_id")
+                if not user_tid:
+                    continue
+                if int(user_tid) != tid:
+                    continue
+                if int(user.get("is_allowed", 0)) == 1 and normalize_role(user.get("role")) == ROLE_ADMIN:
+                    return True
         except Exception:
             pass
-
         return False
 
 

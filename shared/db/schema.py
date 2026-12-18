@@ -767,24 +767,19 @@ def init_db(force: bool = False) -> None:
                             (tg_id, now, now),
                         )
 
-                for tg_uname in config.env_allowed_telegram_usernames:
-                    existing = conn.execute(
-                        "SELECT id FROM telegram_users WHERE LOWER(username) = LOWER(?)",
-                        (tg_uname,),
-                    ).fetchone()
-                    if existing:
-                        conn.execute(
-                            "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
-                            (existing["id"],),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
-                            VALUES (NULL, ?, 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
-                            """,
-                            (tg_uname.lower(), now, now),
-                        )
+                # Username-only-Legacy-Zeilen koennen nicht mehr sicher einer
+                # Person zugeordnet werden. Sie werden fail-closed deaktiviert,
+                # bis ein Admin sie explizit mit einer numerischen Telegram-ID
+                # neu provisioniert.
+                conn.execute(
+                    "UPDATE telegram_users SET is_allowed = 0, role = 'viewer' "
+                    "WHERE telegram_id IS NULL"
+                )
+                if config.env_allowed_telegram_usernames:
+                    logger.warning(
+                        "TELEGRAM_ALLOWED_USERS enthaelt Usernamen; diese werden "
+                        "nicht mehr autorisiert. Bitte numerische Telegram-IDs eintragen."
+                    )
                 conn.commit()
 
                 from shared.db.revenue import ensure_revenue_profiles

@@ -210,8 +210,9 @@ class MiniAppAuthRequest(BaseModel):
 
 
 class MiniAppVerifyCodeRequest(BaseModel):
-    code: str = Field(..., min_length=4, max_length=64, description="6-stelliger OTP-Code oder Admin-Passwort")
-    challenge_id: Optional[str] = Field(None, description="Optionale Challenge ID")
+    code: str = Field(..., min_length=4, max_length=64, description="6-stelliger OTP-Code")
+    challenge_id: str = Field(..., min_length=8, max_length=64, description="Challenge ID aus der Login-Anfrage")
+    client_token: str = Field(..., min_length=16, max_length=128, description="Browsereigenes Token aus der Login-Anfrage")
 
 
 class DonorCRMUpdateRequest(BaseModel):

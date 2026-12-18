@@ -950,21 +950,14 @@ class TelegramBotService:
         code = challenge["code"]
 
         if self._state != "running" or not self._app:
-            self._log(
-                "INFO",
-                f"[Admin-Login] Lokaler Einmal-Code erzeugt: {code} (Telegram-Bot Status: {self._state})",
-            )
+            admin_auth_manager.reject_challenge(cid, "system")
+            self._log("WARNING", "[Admin-Login] Code nicht zustellbar: Telegram-Bot ist nicht verbunden.")
             return {
-                "ok": True,
-                "challenge_id": cid,
+                "ok": False,
+                "error": "Der Login-Code konnte nicht zugestellt werden, weil der Telegram-Bot nicht verbunden ist.",
                 "delivered_count": 0,
                 "bot_running": False,
                 "bot_username": self._bot_username,
-                "expires_in": AdminAuthManager.CHALLENGE_TTL_SECONDS,
-                "message": (
-                    "Telegram-Bot ist aktuell nicht verbunden. "
-                    "Der Einmal-Code wurde im Server-Log ausgegeben (oder nutze das Admin-Passwort aus der .env)."
-                ),
             }
 
         target_ids = await asyncio.to_thread(self._resolve_admin_chat_ids, identifier_hint)
@@ -1011,7 +1004,7 @@ class TelegramBotService:
 
         if delivered > 0:
             self._log("INFO", f"Admin-Login-Code an {delivered} Admin-Chat(s) gesendet.")
-            return {
+            result = {
                 "ok": True,
                 "challenge_id": cid,
                 "delivered_count": delivered,
@@ -1020,65 +1013,36 @@ class TelegramBotService:
                 "expires_in": AdminAuthManager.CHALLENGE_TTL_SECONDS,
                 "message": f"Einmal-Code & Freigabe-Anfrage an {delivered} Admin-Chat(s) gesendet.",
             }
+            if challenge.get("client_token"):
+                result["client_token"] = challenge["client_token"]
+            return result
 
+        admin_auth_manager.reject_challenge(cid, "system")
+        self._log("WARNING", "[Admin-Login] Code nicht zustellbar: kein Admin-Chat erreicht.")
         return {
-            "ok": True,
-            "challenge_id": cid,
+            "ok": False,
+            "error": "Der Login-Code konnte an keinen Administrator-Chat zugestellt werden.",
             "delivered_count": 0,
             "bot_running": True,
             "bot_username": self._bot_username,
-            "expires_in": AdminAuthManager.CHALLENGE_TTL_SECONDS,
-            "message": (
-                f"Öffne den Telegram-Bot {self._bot_username or ''} und sende den Befehl /login, "
-                "um deinen 6-stelligen Einmal-Code direkt im Chat zu erhalten."
-            ),
         }
 
     async def _cmd_admin_login(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """
-        Erlaubt einem Admin, direkt im Telegram-Chat mit `/login` einen frischen
-        6-stelligen Einmal-Code abzurufen oder eine offene Browser-Anfrage freizugeben.
-        """
+        """Verweist auf den browser-gebundenen Login, statt eine verwaiste Challenge zu erzeugen."""
         if not update.effective_message or not update.effective_user:
             return
         access = await self._authorize(update, require_permission=PERM_BOT_ADMIN_LOGIN)
         if not access:
             return
 
-        tg_user = update.effective_user
-        admin_label = f"@{tg_user.username}" if tg_user.username else str(tg_user.id)
-
-        pending = admin_auth_manager.get_latest_pending_challenge()
-        if pending:
-            pending["admin_label"] = admin_label
-            challenge = pending
-        else:
-            challenge = admin_auth_manager.create_challenge(
-                client_info=f"Telegram /login ({admin_label})",
-                admin_label=admin_label,
-            )
-
-        cid = challenge["challenge_id"]
-        code = challenge["code"]
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "✅ BROWSER-SITZUNG FREIGEBEN",
-                        callback_data=f"admin_login_approve:{cid}",
-                    )
-                ]
-            ]
-        )
-
         await update.effective_message.reply_text(
             bf.eyebrow("🔐 ADMIN-LOGIN")
-            + "\n<b>EINMAL-CODE</b>\n\n"
-            f"<code>{code}</code>\n\n"
-            "<i>Unter <code>/login</code> im Browser eingeben (10 Minuten gültig) "
-            "oder die geöffnete Sitzung unten freigeben.</i>",
+            + "\n<b>LOGIN IN DER MINI-APP STARTEN</b>\n\n"
+            "Starte die Anmeldung in der Mini-App. Der Einmal-Code und die "
+            "Freigabe-Anfrage werden automatisch an deine Admin-Chats gesendet.\n\n"
+            "<i>Der Code ist aus Sicherheitsgründen nur zusammen mit der im Browser "
+            "gestarteten Login-Anfrage gültig.</i>",
             parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
         )
 
     async def _on_login_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

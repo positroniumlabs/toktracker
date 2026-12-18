@@ -5,9 +5,9 @@ Nutzt den atomaren `incr_kv`-Zähler des Buses (Redis in Produktion, Memory-Fall
 lokal). Zähler-Schlüssel enthalten nur einen SHA-256-Auszug der Client-IP, damit keine
 personenbezogenen Daten in Redis landen.
 
-Verhalten bei Bus-Ausfall: Fail-open mit Warnung. Ein blockiertes Auth-Backend darf
-den Login nicht komplett unbrauchbar machen – die Challenge-/Attempt-Logik in
-`shared.auth_store` schützt zusätzlich.
+Verhalten bei Bus-Ausfall: optional fail-open oder fail-closed. Auth-Endpunkte
+verwenden fail-closed, damit ein blockiertes Backend keine Brute-Force-Angriffe
+freigibt.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ async def check_rate_limit(
     identifier: str,
     limit: int,
     window_seconds: int,
+    fail_closed: bool = False,
 ) -> RateLimitResult:
     """Zählt einen Treffer im Fenster und meldet, ob er erlaubt ist."""
     if limit <= 0:
@@ -48,8 +49,10 @@ async def check_rate_limit(
 
     try:
         hits = await get_bus().incr_kv(_bucket_key(bucket, identifier), ttl=window_seconds)
-    except Exception as exc:  # noqa: BLE001 - Fail-open ist hier bewusst
-        logger.warning("Rate-Limit-Zähler für '%s' nicht verfügbar (%s) – Anfrage wird durchgelassen.", bucket, exc)
+    except Exception as exc:  # noqa: BLE001 - Verhalten ist pro Aufruf konfiguriert
+        logger.warning("Rate-Limit-Zähler für '%s' nicht verfügbar (%s).", bucket, exc)
+        if fail_closed:
+            return RateLimitResult(False, limit + 1, limit, window_seconds)
         return RateLimitResult(True, 0, limit, 0)
 
     allowed = hits <= limit

@@ -193,8 +193,9 @@ class TelegramLoginRequestPayload(BaseModel):
 
 
 class TelegramLoginVerifyPayload(BaseModel):
-    code: str
-    challenge_id: Optional[str] = None
+    code: str = Field(..., min_length=4, max_length=64)
+    challenge_id: str = Field(..., min_length=8, max_length=64)
+    client_token: str = Field(..., min_length=16, max_length=128)
 
 
 class TelegramWidgetAuthPayload(BaseModel):
@@ -272,7 +273,7 @@ app = FastAPI(
         "toktracker Backend-Service zur Echtzeit-Erfassung von TikTokLive-Geschenken (Coins/Diamonds) "
         "mit öffentlichem User-Panel (/), Telegram-geschütztem Admin-Panel (/admin) und integriertem Telegram-Bot."
     ),
-    version="2.6.0",
+    version=__version__,
     lifespan=lifespan,
     # API-Doku nur bei expliziter Freigabe (ENABLE_API_DOCS=1) – reduziert die Angriffsfläche.
     docs_url="/docs" if config.enable_api_docs else None,
@@ -297,7 +298,7 @@ def _extract_client_ip(request: Request) -> str:
     if config.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for")
         if xff:
-            return xff.split(",")[0].strip()
+            return xff.split(",")[-1].strip()
         x_real = request.headers.get("x-real-ip")
         if x_real:
             return x_real.strip()
@@ -312,8 +313,10 @@ def _request_is_https(request: Optional[Request]) -> bool:
         return False
     if request.url.scheme == "https":
         return True
+    if not config.trust_proxy_headers:
+        return False
     forwarded = request.headers.get("x-forwarded-proto", "")
-    return forwarded.split(",")[0].strip().lower() == "https"
+    return forwarded.split(",")[-1].strip().lower() == "https"
 
 
 def _cookie_secure_flag(request: Optional[Request]) -> bool:
@@ -374,7 +377,13 @@ def _rate_limited(bucket: str, limit: int, window_seconds: int):
     """
 
     async def _guard(request: Request) -> None:
-        result = await check_rate_limit(bucket, _extract_client_ip(request), limit, window_seconds)
+        result = await check_rate_limit(
+            bucket,
+            _extract_client_ip(request),
+            limit,
+            window_seconds,
+            fail_closed=True,
+        )
         if not result.allowed:
             logger.warning("Rate-Limit ausgelöst: bucket=%s hits=%s ip=%s", bucket, result.hits, _extract_client_ip(request))
             raise HTTPException(
@@ -636,17 +645,19 @@ async def base_path_middleware(request: Request, call_next):
 
     request.state.base_path = prefix
 
+    path = request.scope.get("path", "")
+    new_path = path
     if prefix:
-        path = request.scope.get("path", "")
         if path == prefix:
             new_path = "/"
         elif path.startswith(prefix + "/"):
             new_path = path[len(prefix):]
-        else:
-            new_path = path
         if new_path != path:
             request.scope["path"] = new_path
             request.scope["raw_path"] = new_path.encode("utf-8")
+
+    if new_path.startswith("/api/miniapp") and not config.miniapp_enabled:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
     response = await call_next(request)
 
@@ -660,6 +671,46 @@ async def base_path_middleware(request: Request, call_next):
             and location != prefix
         ):
             response.headers["location"] = prefix + location
+    return response
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path.rstrip("/")
+    is_miniapp = path == "/miniapp" or path.endswith("/miniapp")
+    frame_ancestors = (
+        "https://web.telegram.org https://webk.telegram.org https://*.telegram.org"
+        if is_miniapp
+        else "'none'"
+    )
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if is_miniapp:
+        # Telegram Web bindet die Mini-App als Cross-Origin-Frame ein.
+        response.headers.pop("X-Frame-Options", None)
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://telegram.org; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "font-src 'self' data:; "
+        "connect-src 'self'; "
+        "media-src 'self' https:; "
+        "frame-src https://oauth.telegram.org https://telegram.org; "
+        f"frame-ancestors {frame_ancestors}; "
+        "base-uri 'self'; "
+        "form-action 'self'",
+    )
+    if _request_is_https(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    if request.url.path.startswith(("/api/auth", "/api/miniapp/auth")):
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -771,7 +822,11 @@ def _set_admin_session_cookie(
     response.set_cookie(
         key=AdminAuthManager.COOKIE_NAME,
         value=session_token,
-        max_age=admin_auth_manager.session_ttl_seconds(),
+        max_age=(
+            admin_auth_manager.session_ttl_seconds()
+            if telegram_id is not None
+            else AdminAuthManager.DELEGATED_SESSION_TTL_SECONDS
+        ),
         httponly=True,
         secure=_cookie_secure_flag(request),
         samesite="lax",
@@ -1261,7 +1316,7 @@ async def chat_intelligence_page(
 )
 async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequestPayload):
     init_db()
-    client_host = request.client.host if request.client else "unbekannt"
+    client_host = _extract_client_ip(request)
     ua = (request.headers.get("user-agent") or "")[:48]
     client_info = f"{client_host} ({ua})" if ua else client_host
 
@@ -1269,6 +1324,11 @@ async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequ
         identifier_hint=payload.identifier,
         client_info=client_info,
     )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=503,
+            detail=res.get("error") or "Der Login-Code konnte nicht zugestellt werden.",
+        )
     if res.get("ok"):
         try:
             client_ip = _extract_client_ip(request)
@@ -1282,7 +1342,6 @@ async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequ
                 first_name="",
                 client_ip_hash=ip_hash,
                 status="pending",
-                details_json=json.dumps({"challenge_id": res.get("challenge_id")}),
             )
         except Exception:
             pass
@@ -1293,19 +1352,23 @@ async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequ
     "/api/auth/telegram/poll",
     tags=["Admin Authentication"],
     summary="Prüft, ob die Login-Anfrage in Telegram per 1-Klick-Button freigegeben wurde",
+    dependencies=[Depends(_rate_limited("auth_telegram_poll", 120, AUTH_LIMIT_WINDOW))],
 )
 def api_auth_telegram_poll(
     request: Request,
-    challenge_id: str = Query(..., min_length=8),
+    challenge_id: str = Query(..., min_length=8, max_length=64),
+    client_token: str = Query(..., min_length=16, max_length=128),
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
-    poll_res = admin_auth_manager.poll_challenge(challenge_id)
+    poll_res = admin_auth_manager.poll_challenge(challenge_id, client_token)
+    if poll_res.get("status") == "unauthorized":
+        raise HTTPException(status_code=403, detail="Ungültiges Browser-Token für diese Login-Challenge.")
     if poll_res.get("status") == "approved":
         try:
             record_bot_session(
                 session_type="telegram_login_challenge",
                 status="approved",
-                details_json=json.dumps({"challenge_id": challenge_id, "approved_by": poll_res.get("admin_label")}),
+                details_json=json.dumps({"approved_by": poll_res.get("admin_label")}),
             )
         except Exception:
             pass
@@ -1336,6 +1399,7 @@ async def api_auth_telegram_verify(
         admin_auth_manager.verify_code,
         code=payload.code,
         challenge_id=payload.challenge_id,
+        client_token=payload.client_token,
     )
     if not admin_label:
         raise HTTPException(
@@ -1467,7 +1531,7 @@ async def api_auth_password(
     next_url: Optional[str] = Query(default=None, alias="next"),
 ):
     clean_pwd = payload.password.strip()
-    admin_label = await asyncio.to_thread(admin_auth_manager.verify_code, clean_pwd)
+    admin_label = await asyncio.to_thread(admin_auth_manager.verify_admin_password, clean_pwd)
     if not admin_label:
         raise HTTPException(
             status_code=401,
@@ -2240,18 +2304,23 @@ async def api_miniapp_radar(
 )
 async def api_miniapp_auth_request_otp(request: Request):
     init_db()
-    client_host = request.client.host if request.client else "unbekannt"
+    client_host = _extract_client_ip(request)
     res = await telegram_bot_service.send_admin_login_challenge(
         identifier_hint=None,
         client_info=f"Mini-App Web ({client_host})",
     )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=503,
+            detail=res.get("error") or "Der Login-Code konnte nicht zugestellt werden.",
+        )
     return res
 
 
 @app.post(
     "/api/miniapp/auth/verify_otp",
     tags=["Telegram Mini-App"],
-    summary="Verifiziert den 6-stelligen OTP-Code oder das Notfall-Admin-Passwort",
+    summary="Verifiziert den 6-stelligen OTP-Code mit Challenge- und Browser-Token",
     dependencies=[Depends(_rate_limited("miniapp_verify_otp", 10, AUTH_LIMIT_WINDOW))],
 )
 async def api_miniapp_auth_verify_otp(request: Request, payload: MiniAppVerifyCodeRequest, response: Response):
@@ -2259,6 +2328,7 @@ async def api_miniapp_auth_verify_otp(request: Request, payload: MiniAppVerifyCo
         admin_auth_manager.verify_code,
         code=payload.code,
         challenge_id=payload.challenge_id,
+        client_token=payload.client_token,
     )
     if not admin_label:
         raise HTTPException(

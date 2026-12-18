@@ -279,13 +279,6 @@ def _record_gift_event_once(
     rollup_hour = f"{normalized_ts[:13]}:00:00"
 
     with get_db() as conn:
-        if event_uid:
-            existing = conn.execute(
-                "SELECT id FROM gift_events WHERE event_uid = ?", (event_uid,)
-            ).fetchone()
-            if existing:
-                return None, False
-
         cur = conn.execute(
             """
             INSERT INTO gift_events (
@@ -300,11 +293,12 @@ def _record_gift_event_once(
                 source, created_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE id = id
             """,
             (
                 streamer_id,
                 session_id,
-                event_uid,
+                event_uid or None,
                 str(sender_user_id or ""),
                 sender_username,
                 sender_nickname or sender_username,
@@ -338,6 +332,9 @@ def _record_gift_event_once(
                 ts,
             ),
         )
+        if event_uid and cur.rowcount == 0:
+            return None, False
+
         _update_gift_rollups(
             conn,
             streamer_id=int(streamer_id),

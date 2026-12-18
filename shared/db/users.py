@@ -27,11 +27,19 @@ from shared.permissions import (
     ROLE_MODERATOR,
     ROLE_USER,
     ROLE_VIEWER,
-    highest_role,
     is_valid_role,
     normalize_role,
     resolve_permissions,
 )
+
+
+def _bump_auth_epochs(telegram_id: Optional[int]) -> None:
+    # Lazy Import vermeidet einen Zyklus über shared.db.__init__.
+    from shared.session_revocation import bump_session_epoch, bump_user_session_epoch
+
+    bump_session_epoch()
+    if telegram_id is not None:
+        bump_user_session_epoch(int(telegram_id))
 
 
 def list_telegram_users() -> List[Dict[str, Any]]:
@@ -188,10 +196,11 @@ def replace_telegram_user_permissions(
     now = datetime.now().isoformat(timespec="seconds")
     with get_db() as conn:
         user_row = conn.execute(
-            "SELECT id FROM telegram_users WHERE id = ?", (int(user_id),)
+            "SELECT id, telegram_id FROM telegram_users WHERE id = ?", (int(user_id),)
         ).fetchone()
         if not user_row:
             raise ValueError("Telegram-Nutzer nicht gefunden.")
+        telegram_id = user_row.get("telegram_id")
 
         conn.execute(
             "DELETE FROM telegram_user_permissions WHERE user_id = ?",
@@ -211,6 +220,7 @@ def replace_telegram_user_permissions(
                 (int(user_id), permission, effect, created_by or "", now),
             )
 
+    _bump_auth_epochs(telegram_id)
     return {
         "grants": sorted(grant_set),
         "denies": sorted(deny_set),
@@ -311,13 +321,23 @@ def upsert_telegram_user_permission(
         row = conn.execute(
             "SELECT * FROM telegram_users WHERE id = ?", (row_id,)
         ).fetchone()
-        return dict(row)
+        result = dict(row)
+
+    _bump_auth_epochs(result.get("telegram_id"))
+    return result
 
 
 def delete_telegram_user(record_id: int) -> bool:
     with get_db() as conn:
+        user_row = conn.execute(
+            "SELECT telegram_id FROM telegram_users WHERE id = ?", (int(record_id),)
+        ).fetchone()
         cur = conn.execute("DELETE FROM telegram_users WHERE id = ?", (record_id,))
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+
+    if deleted:
+        _bump_auth_epochs(user_row.get("telegram_id") if user_row else None)
+    return deleted
 
 
 def check_telegram_user_access(
@@ -332,10 +352,11 @@ def check_telegram_user_access(
     now = datetime.now().isoformat(timespec="seconds")
     mode = get_telegram_access_mode()
 
-    in_env_admin = (
-        telegram_id in config.env_allowed_telegram_ids
-        or (clean_uname and clean_uname in config.env_allowed_telegram_usernames)
-    )
+    # Autorisierung ausschließlich über die unveränderliche telegram_id.
+    # Telegram-Usernamen sind recyclebar und verleihen hier keine Rechte –
+    # weder aus DB-Zeilen noch aus der Env-Konfiguration (dort zählen nur
+    # numerische IDs).
+    in_env_admin = telegram_id in config.env_allowed_telegram_ids
 
     is_group = bool(chat_id is not None and chat_id != telegram_id)
     source_note = (
@@ -343,32 +364,14 @@ def check_telegram_user_access(
     )
 
     with get_db() as conn:
-        row_by_id = conn.execute(
+        # Nur die immutable telegram_id autorisiert. Der Username dient hier
+        # ausschließlich als Metadatum: Username-only-Legacy-Zeilen werden
+        # nicht automatisch an eine neue ID gehängt und es wird nichts
+        # gemergt. Explizite (Neu-)Provisionierung erfolgt administrativ über
+        # upsert_telegram_user_permission.
+        row = conn.execute(
             "SELECT * FROM telegram_users WHERE telegram_id = ?", (telegram_id,)
         ).fetchone()
-
-        row_by_uname = None
-        if clean_uname:
-            row_by_uname = conn.execute(
-                "SELECT * FROM telegram_users WHERE LOWER(username) = LOWER(?)",
-                (clean_uname,),
-            ).fetchone()
-
-        if row_by_id and row_by_uname and row_by_id["id"] != row_by_uname["id"]:
-            merged_allowed = max(int(row_by_id["is_allowed"]), int(row_by_uname["is_allowed"]))
-            if (int(row_by_id["is_allowed"]) < 0 or int(row_by_uname["is_allowed"]) < 0) and merged_allowed < 1:
-                merged_allowed = -1
-            merged_role = highest_role(row_by_id["role"], row_by_uname["role"])
-            conn.execute("DELETE FROM telegram_users WHERE id = ?", (row_by_uname["id"],))
-            conn.execute(
-                "UPDATE telegram_users SET is_allowed = ?, role = ? WHERE id = ?",
-                (merged_allowed, merged_role, row_by_id["id"]),
-            )
-            row = conn.execute(
-                "SELECT * FROM telegram_users WHERE id = ?", (row_by_id["id"],)
-            ).fetchone()
-        else:
-            row = row_by_id or row_by_uname
 
         if row:
             new_role = ROLE_ADMIN if in_env_admin else normalize_role(row["role"])

@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -397,6 +397,8 @@ _prewarm_tiktok_proto_schemas()
 # Hinweis: TIKTOK_SIGN_API_KEY wird pro Client in _create_configured_client()
 # übergeben, damit der Fallback-Modus bei Rate-Limit anonym (ohne Key) laufen kann.
 
+TIKLIVE_CONNECT_BUFFER_SECONDS = 2.0
+
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -596,6 +598,7 @@ class PendingStreak:
     room_fan_tickets: int
     event_uid: str
     updated_at: float = field(default_factory=time.monotonic)
+    committed_repeat_count: int = 0
 
 
 @dataclass
@@ -816,6 +819,7 @@ class StreamerWorker:
         self._client: Optional[Any] = None
         self._gift_catalog_cache: Dict[int, Tuple[str, int, str]] = _global_gift_catalog_snapshot()
         self._pending_streaks: Dict[str, PendingStreak] = {}
+        self._streak_commit_lock = threading.Lock()
         self._active_battle: Optional[Dict[str, Any]] = None
         self._owner_user_id: str = ""
         self._last_finished_battle_id: str = ""
@@ -1910,7 +1914,24 @@ class StreamerWorker:
                     connected_event.set()
 
         ws_task = asyncio.create_task(_runner())
-        await connected_event.wait()
+        connect_timeout = (
+            max(0.1, float(bridge_client.open_timeout)) + TIKLIVE_CONNECT_BUFFER_SECONDS
+        )
+        try:
+            await asyncio.wait_for(connected_event.wait(), timeout=connect_timeout)
+        except asyncio.TimeoutError as exc:
+            ws_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await ws_task
+            with suppress(Exception):
+                await bridge_client.disconnect()
+            with self._lock:
+                if self._client is bridge_client:
+                    self._client = None
+            raise TikliveBridgeError(
+                "ConnectTimeout",
+                f"tiklive bridge for @{self.username} did not connect within {connect_timeout:.1f}s",
+            ) from exc
         if startup_error:
             try:
                 await ws_task
@@ -2907,6 +2928,28 @@ class StreamerWorker:
             "event_uid": event_uid,
         }
 
+    def _update_pending_streak_locked(
+        self,
+        ps: PendingStreak,
+        meta: Dict[str, Any],
+        session_id: Optional[int],
+    ) -> None:
+        """Übernimmt neuere Event-Daten; Dedup-Basis und Commit-Stand bleiben stabil."""
+        ps.session_id = session_id
+        ps.sender_user_id = meta["sender_user_id"]
+        ps.sender_username = meta["sender_username"]
+        ps.sender_nickname = meta["sender_nickname"]
+        ps.is_super_fan = meta["is_super_fan"]
+        ps.gift_id = meta["gift_id"]
+        ps.gift_name = meta["gift_name"]
+        ps.gift_icon_url = meta["gift_icon_url"]
+        ps.diamond_count = meta["diamond_count"]
+        ps.repeat_count = meta["repeat_count"]
+        ps.combo_count = meta["combo_count"]
+        ps.group_id = meta["group_id"]
+        ps.room_fan_tickets = meta["room_fan_tickets"]
+        ps.updated_at = time.monotonic()
+
     async def _process_gift_event(self, event: Any) -> None:
         meta = self._extract_gift_metadata(event)
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -2921,9 +2964,12 @@ class StreamerWorker:
 
         streak_key = meta["streak_key"]
 
-        if meta["streaking"]:
-            with self._lock:
-                self._pending_streaks[streak_key] = PendingStreak(
+        with self._lock:
+            pending = self._pending_streaks.get(streak_key)
+            if pending is not None:
+                self._update_pending_streak_locked(pending, meta, session_id)
+            elif meta["streaking"]:
+                pending = PendingStreak(
                     streamer_id=self.streamer_id,
                     session_id=session_id,
                     sender_user_id=meta["sender_user_id"],
@@ -2941,10 +2987,20 @@ class StreamerWorker:
                     event_uid=meta["event_uid"],
                     updated_at=time.monotonic(),
                 )
+                self._pending_streaks[streak_key] = pending
+
+        if meta["streaking"]:
             return
 
-        with self._lock:
-            self._pending_streaks.pop(streak_key, None)
+        if pending is not None:
+            if await asyncio.to_thread(self._commit_streak_safe, pending):
+                with self._lock:
+                    if (
+                        self._pending_streaks.get(streak_key) is pending
+                        and pending.committed_repeat_count >= pending.repeat_count
+                    ):
+                        self._pending_streaks.pop(streak_key, None)
+            return
 
         # DB-Commit aus dem Worker-Loop auslagern: Bei Geschenk-Bursts (Battles)
         # wuerde der Sync-Roundtrip den Loop blockieren und die WebSocket-Pings
@@ -3020,55 +3076,79 @@ class StreamerWorker:
             )
 
 
-    def _commit_streak_safe(self, ps: PendingStreak) -> None:
-        """Committet einen Streak mit Fehlerisolation: Ein DB-Fehler darf nur
-        dieses eine Geschenk kosten, nicht den ganzen Flush-/Watchdog-Pfad."""
-        try:
-            self._commit_gift(
-                session_id=ps.session_id,
-                sender_user_id=ps.sender_user_id,
-                sender_username=ps.sender_username,
-                sender_nickname=ps.sender_nickname,
-                is_super_fan=ps.is_super_fan,
-                gift_id=ps.gift_id,
-                gift_name=ps.gift_name,
-                gift_icon_url=ps.gift_icon_url,
-                diamond_count=ps.diamond_count,
-                repeat_count=ps.repeat_count,
-                combo_count=ps.combo_count,
-                group_id=ps.group_id,
-                room_fan_tickets=ps.room_fan_tickets,
-                event_uid=ps.event_uid,
-            )
-        except Exception as exc:
-            self._log(
-                "ERROR",
-                f"Streak-Commit für Geschenk {ps.gift_name} von @{ps.sender_username} "
-                f"fehlgeschlagen: {exc}",
-            )
+    def _commit_streak_safe(self, ps: PendingStreak) -> bool:
+        """Committet genau das neue Repeat-Delta; bei Fehler bleibt alles retry-bar."""
+        with self._streak_commit_lock:
+            with self._lock:
+                committed = ps.committed_repeat_count
+                target = ps.repeat_count
+                delta = target - committed
+                if delta <= 0:
+                    return True
+                commit_ps = replace(
+                    ps,
+                    repeat_count=delta,
+                    combo_count=delta,
+                    event_uid=f"{ps.event_uid}:delta:{committed + 1}:{target}",
+                )
+
+            try:
+                self._commit_gift(
+                    session_id=commit_ps.session_id,
+                    sender_user_id=commit_ps.sender_user_id,
+                    sender_username=commit_ps.sender_username,
+                    sender_nickname=commit_ps.sender_nickname,
+                    is_super_fan=commit_ps.is_super_fan,
+                    gift_id=commit_ps.gift_id,
+                    gift_name=commit_ps.gift_name,
+                    gift_icon_url=commit_ps.gift_icon_url,
+                    diamond_count=commit_ps.diamond_count,
+                    repeat_count=commit_ps.repeat_count,
+                    combo_count=commit_ps.combo_count,
+                    group_id=commit_ps.group_id,
+                    room_fan_tickets=commit_ps.room_fan_tickets,
+                    event_uid=commit_ps.event_uid,
+                )
+            except Exception as exc:
+                self._log(
+                    "ERROR",
+                    f"Streak-Commit für Geschenk {commit_ps.gift_name} von @{commit_ps.sender_username} "
+                    f"fehlgeschlagen: {exc}",
+                )
+                return False
+
+            with self._lock:
+                ps.committed_repeat_count = max(ps.committed_repeat_count, target)
+            return True
 
     def _flush_expired_streaks(self) -> None:
         now = time.monotonic()
-        expired: List[PendingStreak] = []
         with self._lock:
-            keys_to_pop = [
-                k
-                for k, ps in self._pending_streaks.items()
-                if (now - ps.updated_at) >= self.STREAK_TIMEOUT_SECONDS
+            expired = [
+                ps
+                for ps in self._pending_streaks.values()
+                if ps.repeat_count > ps.committed_repeat_count
+                and (now - ps.updated_at) >= self.STREAK_TIMEOUT_SECONDS
             ]
-            for k in keys_to_pop:
-                expired.append(self._pending_streaks.pop(k))
 
+        # Pending bleibt nach dem Timeout erhalten, damit ein späterer kumulativer
+        # Repeat-Stand nur sein Delta committed. Null-Deltas werden im Commit übersprungen.
         for ps in expired:
             self._commit_streak_safe(ps)
 
     def _flush_all_pending_streaks(self) -> None:
         with self._lock:
-            pending = list(self._pending_streaks.values())
-            self._pending_streaks.clear()
+            pending = list(self._pending_streaks.items())
 
-        for ps in pending:
-            self._commit_streak_safe(ps)
+        for key, ps in pending:
+            if not self._commit_streak_safe(ps):
+                continue
+            with self._lock:
+                if (
+                    self._pending_streaks.get(key) is ps
+                    and ps.committed_repeat_count >= ps.repeat_count
+                ):
+                    self._pending_streaks.pop(key, None)
 
     def _process_comment_event(self, event: Any) -> None:
         user = getattr(event, "user", None)

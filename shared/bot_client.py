@@ -64,49 +64,42 @@ class BotClient:
         if self._local_bot is not None and config.service_role in ("all", "bot"):
             return await self._local_bot.send_admin_login_challenge(identifier_hint, client_info)
 
-        # Challenge zuerst im AuthManager anlegen
-        challenge = admin_auth_manager.create_challenge(client_info=client_info)
-        cid = challenge["challenge_id"]
-        code = challenge["code"]
-
         if not config.has_redis:
             return {
-                "ok": True,
-                "challenge_id": cid,
+                "ok": False,
+                "error": "Der Login-Code konnte nicht zugestellt werden, weil kein Bot-Bus konfiguriert ist.",
                 "delivered_count": 0,
                 "bot_running": False,
-                "bot_username": "",
-                "expires_in": admin_auth_manager.CHALLENGE_TTL_SECONDS,
-                "message": f"Lokaler Einmal-Code: {code}",
             }
 
-        # Per Redis RPC an den bot-Container senden
+        # Der Bot erzeugt die Challenge in seinem eigenen Prozess. So landet
+        # das Klartext-OTP weder in der RPC-Queue noch in der API-Antwort.
         res = await self.bus.rpc_call(
             RPC_BOT_QUEUE,
             {
                 "action": "send_login_challenge",
-                "challenge_id": cid,
-                "code": code,
                 "identifier_hint": identifier_hint,
                 "client_info": client_info,
             },
             timeout=3.5,
         )
 
-        if res.get("ok"):
+        cid = str(res.get("challenge_id") or "")
+        client_token = str(res.get("client_token") or "")
+        if res.get("ok") and int(res.get("delivered_count") or 0) > 0 and cid and client_token:
+            res.pop("code", None)
+            res["challenge_id"] = cid
+            res["client_token"] = client_token
             return res
 
+        logger.warning("Admin-Login-Challenge nicht zustellbar: %s", res.get("error") or "keine Zustellung")
+        if cid:
+            admin_auth_manager.reject_challenge(cid, "system")
         return {
-            "ok": True,
-            "challenge_id": cid,
+            "ok": False,
+            "error": "Der Login-Code konnte nicht an einen Administrator zugestellt werden. Bitte später erneut versuchen.",
             "delivered_count": 0,
             "bot_running": False,
-            "bot_username": "",
-            "expires_in": admin_auth_manager.CHALLENGE_TTL_SECONDS,
-            "message": (
-                f"Einmal-Code: {code}. Telegram-Bot antwortet aktuell nicht "
-                f"({res.get('error', 'Keine Verbindung')})."
-            ),
         }
 
     async def send_report_now(

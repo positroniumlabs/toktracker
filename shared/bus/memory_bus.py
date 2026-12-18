@@ -113,6 +113,21 @@ class MemoryBus(BaseBus):
             self._kv[key] = (str(value), expires_at)
             return value
 
+    def cas_kv_sync(self, key: str, expected: str, value: str, ttl: Optional[int] = None) -> bool:
+        with self._kv_lock:
+            item = self._kv.get(key)
+            if item and item[1] is not None and time.time() > item[1]:
+                self._kv.pop(key, None)
+                item = None
+            if expected == "":
+                if item is not None:
+                    return False
+            elif item is None or item[0] != expected:
+                return False
+            expires_at = (time.time() + ttl) if ttl else None
+            self._kv[key] = (value, expires_at)
+            return True
+
     async def scan_keys(self, pattern: str) -> List[str]:
         return self.scan_keys_sync(pattern)
 

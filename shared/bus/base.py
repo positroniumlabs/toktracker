@@ -75,6 +75,11 @@ class BaseBus(abc.ABC):
         pass
 
     @abc.abstractmethod
+    def cas_kv_sync(self, key: str, expected: str, value: str, ttl: Optional[int] = None) -> bool:
+        """Ersetzt einen Wert nur bei exakt `expected`; leeres `expected` bedeutet „Key fehlt“."""
+        pass
+
+    @abc.abstractmethod
     async def scan_keys(self, pattern: str) -> List[str]:
         pass
 

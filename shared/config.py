@@ -130,7 +130,7 @@ class AppConfig:
 
     # Sicherheits-Härtung (WP 1): Cookie-Flags, Proxy-Vertrauen, API-Doku, API-Key per Query
     session_cookie_secure: str = os.getenv("SESSION_COOKIE_SECURE", "auto").strip().lower()
-    trust_proxy_headers: bool = _env_bool("TRUST_PROXY_HEADERS", True)
+    trust_proxy_headers: bool = _env_bool("TRUST_PROXY_HEADERS", False)
     # Fail-closed: Keys in URLs landen in Proxy-/Access-Logs, Browser-Historie
     # und Referrern. Header (X-API-Key) ist der Standardweg; Query-Keys sind
     # bewusster Opt-in.
@@ -210,7 +210,7 @@ class AppConfig:
     telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     # Zugriffsmodus: "whitelist" oder "public"
     telegram_access_mode: str = os.getenv("TELEGRAM_ACCESS_MODE", "whitelist").strip().lower()
-    # Kommagetrennte Telegram User-IDs oder [@]usernames aus der .env
+    # Kommagetrennte Telegram-IDs aus der .env; Usernamen sind nur noch Legacy-Metadaten.
     telegram_allowed_users_raw: str = os.getenv("TELEGRAM_ALLOWED_USERS", "").strip()
     # Optionale externe WebApp / Mini-App URL für Telegram
     telegram_webapp_url: str = os.getenv("TELEGRAM_WEBAPP_URL", os.getenv("WEBAPP_URL", "")).strip()

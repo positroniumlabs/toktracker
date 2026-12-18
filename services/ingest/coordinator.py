@@ -59,24 +59,22 @@ class IngestCoordinator:
 
         # Alle lokalen Worker mit preserve_db_state=True stoppen. stop_all()
         # joint die Worker-Threads (bis zu 15s je Worker, parallelisiert) -
-        # blockierender Aufruf, gehoert nicht auf den Coordinator-Loop
-        # (dort laufen Heartbeat und Lease-Renewal mit).
+        # blockierender Aufruf, gehoert nicht auf den Coordinator-Loop.
         stop_task = asyncio.create_task(asyncio.to_thread(monitor_manager.stop_all))
+        try:
+            await stop_task
+        except Exception as exc:
+            logger.warning("Fehler beim parallelen Worker-Stopp: %s", exc)
 
-        # Eigene Leases in Redis sofort freigeben, damit andere Instanzen direkt übernehmen
+        # Leases erst nach dem Worker-Stopp freigeben. Sonst kann eine andere
+        # Instanz denselben Stream starten, waehrend der alte Worker noch Gifts
+        # committed, und dadurch doppelte Events erzeugen.
         for uname in list(self._my_leases):
             try:
                 await self.bus.release_lease(f"{PREFIX_LEASE}{uname}", self.instance_id)
             except Exception:
                 pass
         self._my_leases.clear()
-
-        # Worker-Stop abwarten (parallelisiert; liegt gut innerhalb der
-        # stop_grace_period der Compose).
-        try:
-            await stop_task
-        except Exception as exc:
-            logger.warning("Fehler beim parallelen Worker-Stopp: %s", exc)
 
         # Heartbeat löschen
         try:

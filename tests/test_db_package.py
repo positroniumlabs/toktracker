@@ -62,7 +62,11 @@ class TestDatabaseFacade(unittest.TestCase):
         self.assertLess(len(lines), 30, "shared/database.py soll nur eine Re-Export-Fassade bleiben")
 
     def test_every_public_db_function_is_reexported(self):
-        """Neue DB-Funktionen müssen in shared/db/__init__.py auftauchen."""
+        """Neue öffentliche DB-Funktionen müssen in shared/db/__init__.py auftauchen.
+
+        Private Helper (Single-Underscore) sind interne Implementierungsdetails
+        und müssen nicht re-exportiert werden.
+        """
         missing = []
         for path in sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "shared", "db", "*.py"))):
             module_name = os.path.basename(path)[:-3]
@@ -72,7 +76,7 @@ class TestDatabaseFacade(unittest.TestCase):
                 tree = ast.parse(handle.read())
             for node in tree.body:
                 is_definition = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                if is_definition and not node.name.startswith("__") and node.name not in db_pkg.__all__:
+                if is_definition and not node.name.startswith("_") and node.name not in db_pkg.__all__:
                     missing.append(f"{module_name}.{node.name}")
         self.assertEqual(missing, [], "Nicht re-exportiert: " + ", ".join(missing))
 

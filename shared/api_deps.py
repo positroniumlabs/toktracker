@@ -23,6 +23,7 @@ from shared.database import (
 from shared.permissions import (
     ALL_PERMISSIONS,
     ROLE_ADMIN,
+    ROLE_VIEWER,
     has_permission,
     is_blocked,
     normalize_role,
@@ -80,10 +81,16 @@ def enrich_session_permissions(payload: Optional[Dict[str, Any]]) -> Optional[Di
             # `sub` das Label des *freigebenden* Admins; ein Refresh wuerde dem
             # Login-Nutzer deren Rechte geben.
             if payload.get("telegram_id"):
-                payload["role"] = normalize_role(user_row.get("role"))
-                payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
-    except Exception as exc:  # pragma: no cover - DB-Ausfall darf Login nicht blockieren
-        logger.debug("Persönliche Rechte konnten nicht geladen werden: %s", exc)
+                if user_row:
+                    payload["role"] = normalize_role(user_row.get("role"))
+                    payload["is_allowed"] = int(user_row.get("is_allowed") or 0)
+                else:
+                    payload["role"] = ROLE_VIEWER
+                    payload["is_allowed"] = 0
+    except Exception as exc:
+        logger.warning("Rechte konnten nicht geladen werden; Session wird abgelehnt: %s", exc)
+        payload["role"] = ROLE_VIEWER
+        payload["is_allowed"] = 0
 
     payload["permission_grants"] = grants
     payload["permission_denies"] = denies

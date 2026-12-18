@@ -405,8 +405,8 @@ function renderWorkerHealth(diag) {
     if (stalls > 0) parts.push(`Stalls ${stalls}`);
     const rateLimited = Number(diag.sign_rate_limited || 0);
     if (rateLimited > 0) parts.push(`Rate-Limits ${rateLimited}`);
-    if (diag.last_disconnect_reason) parts.push(String(diag.last_disconnect_reason));
-    if (diag.next_retry_at) parts.push(`Retry ${String(diag.next_retry_at).slice(11, 19)}`);
+    if (diag.last_disconnect_reason) parts.push(escapeHtml(String(diag.last_disconnect_reason)));
+    if (diag.next_retry_at) parts.push(`Retry ${escapeHtml(String(diag.next_retry_at).slice(11, 19))}`);
     if (parts.length === 0) return "";
     return `<div class="mono muted" style="margin-top:2px; font-size:11px;">${parts.join(" · ")}</div>`;
 }
@@ -565,10 +565,10 @@ function renderStreamerTable() {
                 : `<span class="status-tag" title="Kein Auto-Start beim Programmstart">MANUELL</span>`;
 
             const topGift = s.top_gift
-                ? `${s.top_gift.gift_name} (${fmtNum(s.top_gift.coins)})`
+                ? `${escapeHtml(s.top_gift.gift_name || "")} (${fmtNum(s.top_gift.coins)})`
                 : "-";
             const topGifter = s.top_gifter
-                ? `@${s.top_gifter.sender_username} (${fmtNum(s.top_gifter.coins)})`
+                ? `@${escapeHtml(s.top_gifter.sender_username || "")} (${fmtNum(s.top_gifter.coins)})`
                 : "-";
 
             const trackBtnText = s.is_tracking_active ? "Stop" : "Start";
@@ -577,17 +577,17 @@ function renderStreamerTable() {
                 <tr>
                     <td class="mono muted hide-sm">#${s.id}</td>
                     <td>
-                        <strong><a href="#" onclick="showStreamerDetail(${s.id}); return false;">${s.display_name || s.username}</a></strong>
-                        <div class="mono muted">@${s.username}${s.room_id ? ` · Room ${s.room_id}` : ""}</div>
+                        <strong><a href="#" onclick="showStreamerDetail(${s.id}); return false;">${escapeHtml(s.display_name || s.username || "")}</a></strong>
+                        <div class="mono muted">@${escapeHtml(s.username || "")}${s.room_id ? ` · Room ${escapeHtml(String(s.room_id))}` : ""}</div>
                     </td>
                     <td class="hide-sm">
                         <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
-                            <span class="status-tag ${tagClass}">${state.toUpperCase()}</span>
+                            <span class="status-tag ${tagClass}">${escapeHtml(state.toUpperCase())}</span>
                             ${autoBadge}
                         </div>
-                        <div class="mono muted" style="margin-top:3px;">${s.monitor_status || ""}</div>
+                        <div class="mono muted" style="margin-top:3px;">${escapeHtml(s.monitor_status || "")}</div>
                         ${renderWorkerHealth(diag)}
-                        ${s.last_error ? `<div class="mono err-text">${s.last_error}</div>` : ""}
+                        ${s.last_error ? `<div class="mono err-text">${escapeHtml(s.last_error)}</div>` : ""}
                     </td>
                     <td class="num-col hide-md">
                         <strong>${fmtNum(s.current_viewers || 0)}</strong>
@@ -614,13 +614,22 @@ function renderStreamerTable() {
                             <button type="button" class="sm" onclick="showStreamerDetail(${s.id})">Details</button>
                             <button type="button" class="sm" onclick="refreshStreamer(${s.id})" title="TikTok Profil aktualisieren">Sync</button>
                             <a class="btn-link sm mono hide-sm" href="api/v1/streamers/${encodeURIComponent(s.username)}/report?hours=24" target="_blank">JSON</a>
-                            <button type="button" class="sm danger" onclick="deleteStreamer(${s.id}, '${s.username}')">X</button>
+                            <button type="button" class="sm danger" data-delete-streamer-id="${s.id}" data-delete-streamer-username="${escapeHtml(s.username || "")}">X</button>
                         </div>
                     </td>
                 </tr>
             `;
         })
         .join("");
+
+    tbody.querySelectorAll("button[data-delete-streamer-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            deleteStreamer(
+                Number(btn.getAttribute("data-delete-streamer-id")),
+                btn.getAttribute("data-delete-streamer-username") || ""
+            );
+        });
+    });
 }
 
 function renderGiftLog() {
@@ -644,21 +653,21 @@ function renderGiftLog() {
 
     tbody.innerHTML = filtered
         .map((g) => {
-            const ts = (g.created_at || "").replace("T", " ");
+            const ts = escapeHtml((g.created_at || "").replace("T", " "));
             return `
                 <tr>
                     <td class="mono muted">${ts}</td>
-                    <td class="mono"><strong>@${g.streamer_username}</strong></td>
+                    <td class="mono"><strong>@${escapeHtml(g.streamer_username || "")}</strong></td>
                     <td>
-                        ${g.sender_nickname || g.sender_username}
-                        <span class="mono muted hide-sm">(@${g.sender_username})</span>
+                        ${escapeHtml(g.sender_nickname || g.sender_username || "")}
+                        <span class="mono muted hide-sm">(@${escapeHtml(g.sender_username || "")})</span>
                         ${g.is_super_fan ? `<span class="status-tag polling">SUPERFAN</span>` : ""}
                     </td>
-                    <td class="hide-sm"><strong>${g.repeat_count}x</strong> ${g.gift_name}</td>
+                    <td class="hide-sm"><strong>${g.repeat_count}x</strong> ${escapeHtml(g.gift_name || "")}</td>
                     <td class="num-col"><strong>${fmtNum(g.total_coins)}</strong></td>
                     <td class="num-col"><strong>${fmtEUR(g.eur_net)}</strong></td>
                     <td class="num-col hide-sm">${fmtUSD(g.usd_net)}</td>
-                    <td class="mono muted hide-sm">${g.source}</td>
+                    <td class="mono muted hide-sm">${escapeHtml(g.source || "")}</td>
                 </tr>
             `;
         })
@@ -699,36 +708,60 @@ function renderTelegramUsers(users, accessMode) {
             const roleOptions = Object.keys(roleLabels)
                 .map((role) => `<option value="${role}" ${role === currentRole ? "selected" : ""}>${roleLabels[role]}</option>`)
                 .join("");
-            const ident = u.telegram_id ? String(u.telegram_id) : `@${u.username}`;
-            const unameStr = u.username ? `@${u.username}` : "-";
-            const fnameStr = u.first_name ? ` (${u.first_name})` : "";
-            const lastSeen = (u.last_seen_at || "").replace("T", " ");
+            const ident = u.telegram_id ? String(u.telegram_id) : `@${u.username || ""}`;
+            const unameStr = u.username ? `@${escapeHtml(u.username)}` : "-";
+            const fnameStr = u.first_name ? ` (${escapeHtml(u.first_name)})` : "";
+            const lastSeen = escapeHtml((u.last_seen_at || "").replace("T", " "));
 
             return `
                 <tr>
-                    <td class="mono hide-sm">${u.telegram_id || `<span class="muted">wird bei Nachricht verknüpft</span>`}</td>
+                    <td class="mono hide-sm">${u.telegram_id ? escapeHtml(String(u.telegram_id)) : `<span class="muted">wird bei Nachricht verknüpft</span>`}</td>
                     <td><strong>${unameStr}</strong>${fnameStr}</td>
                     <td class="mono">${roleBadge}</td>
                     <td>${statusHtml}</td>
-                    <td class="mono muted hide-sm">${u.note || "-"}</td>
+                    <td class="mono muted hide-sm">${escapeHtml(u.note || "-")}</td>
                     <td class="mono muted hide-md">${lastSeen}</td>
                     <td>
                         <div class="action-group">
                             ${
                                 allowed !== 1
-                                    ? `<button type="button" class="sm primary" onclick="updateTgUser('${ident}', 1, '${currentRole}')">Freischalten</button>`
-                                    : `<button type="button" class="sm" onclick="updateTgUser('${ident}', -1, '${currentRole}')">Sperren</button>`
+                                    ? `<button type="button" class="sm primary" data-tg-ident="${escapeHtml(ident)}" data-tg-allowed="1" data-tg-role="${currentRole}">Freischalten</button>`
+                                    : `<button type="button" class="sm" data-tg-ident="${escapeHtml(ident)}" data-tg-allowed="-1" data-tg-role="${currentRole}">Sperren</button>`
                             }
-                            <select class="sm" onchange="updateTgUser('${ident}', ${allowed}, this.value)" title="Rolle ändern">
+                            <select class="sm" data-tg-ident="${escapeHtml(ident)}" data-tg-allowed="${allowed}" title="Rolle ändern">
                                 ${roleOptions}
                             </select>
-                            <button type="button" class="sm danger" onclick="deleteTgUser(${u.id})">X</button>
+                            <button type="button" class="sm danger" data-tg-delete-id="${u.id}">X</button>
                         </div>
                     </td>
                 </tr>
             `;
         })
         .join("");
+
+    tbody.querySelectorAll("button[data-tg-ident]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            updateTgUser(
+                btn.getAttribute("data-tg-ident"),
+                Number(btn.getAttribute("data-tg-allowed")),
+                btn.getAttribute("data-tg-role")
+            );
+        });
+    });
+    tbody.querySelectorAll("select[data-tg-ident]").forEach((sel) => {
+        sel.addEventListener("change", () => {
+            updateTgUser(
+                sel.getAttribute("data-tg-ident"),
+                Number(sel.getAttribute("data-tg-allowed")),
+                sel.value
+            );
+        });
+    });
+    tbody.querySelectorAll("button[data-tg-delete-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            deleteTgUser(Number(btn.getAttribute("data-tg-delete-id")));
+        });
+    });
 }
 
 async function updateTgUser(identifier, isAllowed, role) {
@@ -769,7 +802,9 @@ function renderServiceLogs() {
     }
 
     lines.sort().reverse();
-    box.innerHTML = lines.length > 0 ? lines.slice(0, 45).join("<br/>") : "Keine Service-Logs für diese Auswahl vorhanden.";
+    box.innerHTML = lines.length > 0
+        ? lines.slice(0, 45).map((line) => escapeHtml(line)).join("<br/>")
+        : "Keine Service-Logs für diese Auswahl vorhanden.";
 }
 
 function populateSimulatorSelect(streamers) {
@@ -777,7 +812,7 @@ function populateSimulatorSelect(streamers) {
     const prev = sel.value;
     sel.innerHTML =
         `<option value="">Streamer wählen</option>` +
-        streamers.map((s) => `<option value="${s.id}">@${s.username}</option>`).join("");
+        streamers.map((s) => `<option value="${s.id}">@${escapeHtml(s.username || "")}</option>`).join("");
     if (prev && streamers.some((s) => String(s.id) === String(prev))) {
         sel.value = prev;
     } else if (streamers.length > 0) {
@@ -806,7 +841,7 @@ async function showStreamerDetail(streamerId) {
                   .map(
                       (g) => `
                 <tr>
-                    <td><strong>${g.gift_name}</strong> <span class="mono muted">(${g.diamond_count})</span></td>
+                    <td><strong>${escapeHtml(g.gift_name || "")}</strong> <span class="mono muted">(${g.diamond_count})</span></td>
                     <td class="num-col">${fmtNum(g.total_quantity)}x</td>
                     <td class="num-col">${fmtNum(g.total_coins)}</td>
                     <td class="num-col"><strong>${fmtEUR(g.eur_net)}</strong></td>
@@ -822,7 +857,7 @@ async function showStreamerDetail(streamerId) {
                   .map(
                       (tg) => `
                 <tr>
-                    <td><strong>@${tg.sender_username}</strong> ${tg.is_super_fan ? `<span class="status-tag polling">SF</span>` : ""}</td>
+                    <td><strong>@${escapeHtml(tg.sender_username || "")}</strong> ${tg.is_super_fan ? `<span class="status-tag polling">SF</span>` : ""}</td>
                     <td class="num-col">${fmtNum(tg.gifts_sent)}</td>
                     <td class="num-col">${fmtNum(tg.total_coins)}</td>
                     <td class="num-col"><strong>${fmtEUR(tg.eur_net)}</strong></td>
@@ -837,7 +872,7 @@ async function showStreamerDetail(streamerId) {
             : data.sessions
                   .map(
                       (ss) =>
-                          `#${ss.id} [${ss.status.toUpperCase()}] Start: ${ss.started_at} | Peak Viewers: ${fmtNum(ss.peak_viewers)} | Coins: ${fmtNum(ss.session_coins)} (${fmtEUR(ss.eur_net)})`
+                          `#${ss.id} [${escapeHtml(String(ss.status || "").toUpperCase())}] Start: ${escapeHtml(ss.started_at || "")} | Peak Viewers: ${fmtNum(ss.peak_viewers)} | Coins: ${fmtNum(ss.session_coins)} (${fmtEUR(ss.eur_net)})`
                   )
                   .join("<br/>");
 
@@ -1766,8 +1801,8 @@ function renderAnalyticsTables(data) {
                     <tr>
                         <td><span class="${topRankCls}">${g.rank}</span></td>
                         <td>
-                            <strong>@${g.sender_username}</strong> ${sfBadge}
-                            ${g.sender_nickname && g.sender_nickname !== g.sender_username ? `<div class="mono muted" style="font-size:11px;">${g.sender_nickname}</div>` : ""}
+                            <strong>@${escapeHtml(g.sender_username || "")}</strong> ${sfBadge}
+                            ${g.sender_nickname && g.sender_nickname !== g.sender_username ? `<div class="mono muted" style="font-size:11px;">${escapeHtml(g.sender_nickname)}</div>` : ""}
                         </td>
                         <td class="num-col hide-sm">${fmtNum(g.gifts_sent)} (${fmtNum(g.transactions)})</td>
                         <td class="num-col"><strong>${fmtNum(g.total_coins)}</strong></td>
@@ -1798,7 +1833,7 @@ function renderAnalyticsTables(data) {
                 return `
                     <tr>
                         <td>
-                            <strong>${g.gift_name}</strong>
+                            <strong>${escapeHtml(g.gift_name || "")}</strong>
                             ${g.gift_id ? `<span class="mono muted" style="font-size:10.5px;">(#${g.gift_id})</span>` : ""}
                         </td>
                         <td class="num-col hide-sm">${fmtNum(g.diamond_count)}</td>
@@ -1838,10 +1873,10 @@ function renderAnalyticsTables(data) {
                     <tr>
                         <td class="mono muted hide-sm">#${ss.id}</td>
                         <td>
-                            <strong>${ss.streamer_display_name}</strong>
-                            <div class="mono muted" style="font-size:11px;">@${ss.streamer_username}</div>
+                            <strong>${escapeHtml(ss.streamer_display_name || "")}</strong>
+                            <div class="mono muted" style="font-size:11px;">@${escapeHtml(ss.streamer_username || "")}</div>
                         </td>
-                        <td class="mono">${(ss.started_at || "").replace("T", " ")}</td>
+                        <td class="mono">${escapeHtml((ss.started_at || "").replace("T", " "))}</td>
                         <td class="num-col">${durStr}</td>
                         <td class="num-col hide-sm"><strong>${fmtNum(ss.peak_viewers)}</strong></td>
                         <td class="hide-sm">${statusTag}</td>
@@ -1918,7 +1953,7 @@ async function loadAnalytics(isBackground = false) {
             const s = data.selected_streamer;
             const liveBadge = s.is_live ? `<span class="status-tag live">LIVE</span>` : `<span class="status-tag">OFFLINE</span>`;
             banner.style.display = "block";
-            bannerMeta.innerHTML = `Auswertung fokussiert auf: <strong>${s.display_name || s.username}</strong> (@${s.username}) · ${liveBadge} · ${fmtNum(s.follower_count)} Follower · Raum-ID: ${s.room_id || "Keine"}`;
+            bannerMeta.innerHTML = `Auswertung fokussiert auf: <strong>${escapeHtml(s.display_name || s.username || "")}</strong> (@${escapeHtml(s.username || "")}) · ${liveBadge} · ${fmtNum(s.follower_count)} Follower · Raum-ID: ${escapeHtml(s.room_id || "Keine")}`;
         } else {
             banner.style.display = "none";
         }
@@ -2039,7 +2074,7 @@ function renderLiveActiveBattles(liveBattles) {
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
                         <div style="display:flex; align-items:center; gap:8px;">
                             <span class="live-pulse" style="background:#f59e0b;"></span>
-                            <span class="mode-badge mode-${bMode}" style="font-size:11px; padding:2px 8px;">${modeLabel}</span>
+                            <span class="mode-badge mode-${escapeHtml(bMode)}" style="font-size:11px; padding:2px 8px;">${modeLabel}</span>
                             <span class="muted" style="font-size:11px;">Battle #${escapeHtml(String(b.battle_id || ""))} · Live im Gange</span>
                         </div>
                         <div>
@@ -2326,7 +2361,7 @@ function renderBattlesFeed(data) {
                                     ${isWinnerSlot ? '<span style="font-size:13px;">👑</span>' : '<span></span>'}
                                 </div>
                                 <div class="ffa-avatar-wrap">
-                                    <img class="ffa-avatar" src="${p.avatar}" alt="${escapeHtml(p.username)}" onerror="this.src='static/avatar_default.png';">
+                                    <img class="ffa-avatar" src="${escapeHtml(p.avatar)}" alt="${escapeHtml(p.username)}" onerror="this.src='static/avatar_default.png';">
                                 </div>
                                 <div class="ffa-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
                                 <div class="ffa-uname">@${escapeHtml(p.username)}</div>
@@ -2350,7 +2385,7 @@ function renderBattlesFeed(data) {
                         </div>
                         <div class="team-roster-wrap">
                             <div class="fighter-chip">
-                                <img class="chip-avatar ${isWin ? 'winner-ring' : ''}" src="${sAvatar}" onerror="this.src='static/avatar_default.png';">
+                                <img class="chip-avatar ${isWin ? 'winner-ring' : ''}" src="${escapeHtml(sAvatar)}" onerror="this.src='static/avatar_default.png';">
                                 <div style="overflow:hidden;">
                                     <div class="chip-name">@${escapeHtml(b.streamer_username)}</div>
                                     <div class="muted" style="font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(b.streamer_display_name || b.streamer_username)}</div>
@@ -2358,7 +2393,7 @@ function renderBattlesFeed(data) {
                             </div>
                             ${b.teammate_username ? `
                             <div class="fighter-chip is-partner">
-                                <img class="chip-avatar" src="${b.teammate_avatar_url || 'static/avatar_default.png'}" onerror="this.src='static/avatar_default.png';">
+                                <img class="chip-avatar" src="${escapeHtml(b.teammate_avatar_url || 'static/avatar_default.png')}" onerror="this.src='static/avatar_default.png';">
                                 <div style="overflow:hidden;">
                                     <div class="chip-name">@${escapeHtml(b.teammate_username)} <span class="pct-pill" style="font-size:9px; padding:1px 4px;">Partner</span></div>
                                     <div class="muted" style="font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(b.teammate_display_name || b.teammate_username)}</div>
@@ -2387,7 +2422,7 @@ function renderBattlesFeed(data) {
                         </div>
                         <div class="team-roster-wrap">
                             <div class="fighter-chip" style="flex-direction:row-reverse; text-align:right;">
-                                <img class="chip-avatar ${isLose ? 'winner-ring' : ''}" src="${oAvatar}" onerror="this.src='static/avatar_default.png';">
+                                <img class="chip-avatar ${isLose ? 'winner-ring' : ''}" src="${escapeHtml(oAvatar)}" onerror="this.src='static/avatar_default.png';">
                                 <div style="overflow:hidden;">
                                     <div class="chip-name">@${escapeHtml(b.opponent_username || 'Gegner 1')}</div>
                                     <div class="muted" style="font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(b.opponent_display_name || b.opponent_username || 'Gegner 1')}</div>
@@ -2395,7 +2430,7 @@ function renderBattlesFeed(data) {
                             </div>
                             ${b.opponent2_username ? `
                             <div class="fighter-chip is-partner" style="flex-direction:row-reverse; text-align:right;">
-                                <img class="chip-avatar" src="${b.opponent2_avatar_url || 'static/avatar_default.png'}" onerror="this.src='static/avatar_default.png';">
+                                <img class="chip-avatar" src="${escapeHtml(b.opponent2_avatar_url || 'static/avatar_default.png')}" onerror="this.src='static/avatar_default.png';">
                                 <div style="overflow:hidden;">
                                     <div class="chip-name">@${escapeHtml(b.opponent2_username)} <span class="pct-pill" style="font-size:9px; padding:1px 4px;">Partner</span></div>
                                     <div class="muted" style="font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(b.opponent2_display_name || b.opponent2_username)}</div>
@@ -2417,7 +2452,7 @@ function renderBattlesFeed(data) {
                 <div class="battle-matchup-row">
                     <!-- Streamer A Seite -->
                     <div class="battle-participant streamer-side">
-                        <img class="battle-avatar ${isWinnerA ? 'winner-ring' : ''}" src="${sA.avatar_url || sAvatar}" alt="Streamer A" onerror="this.src='static/avatar_default.png';">
+                        <img class="battle-avatar ${isWinnerA ? 'winner-ring' : ''}" src="${escapeHtml(sA.avatar_url || sAvatar)}" alt="Streamer A" onerror="this.src='static/avatar_default.png';">
                         <div class="participant-details">
                             <span class="participant-name">${escapeHtml(sA.display_name || sA.username || '')}</span>
                             <span class="participant-uname">@${escapeHtml(sA.username || '')} <span class="internal-streamer-pill">Getrackt</span></span>
@@ -2444,7 +2479,7 @@ function renderBattlesFeed(data) {
                             <span class="participant-score ${isWinnerB ? 'score-win' : ''}">${(sB.score || oScore).toLocaleString("de-DE")}</span>
                             <span class="internal-earnings-tag">+${fmtNum(sB.coins_earned || 0)} 💎 (${fmtEUR(sB.eur_net || 0)})</span>
                         </div>
-                        <img class="battle-avatar ${isWinnerB ? 'winner-ring' : ''}" src="${sB.avatar_url || oAvatar}" alt="Streamer B" onerror="this.src='static/avatar_default.png';">
+                        <img class="battle-avatar ${isWinnerB ? 'winner-ring' : ''}" src="${escapeHtml(sB.avatar_url || oAvatar)}" alt="Streamer B" onerror="this.src='static/avatar_default.png';">
                     </div>
                 </div>
             `;
@@ -2453,7 +2488,7 @@ function renderBattlesFeed(data) {
                 <div class="battle-matchup-row">
                     <!-- Streamer Seite -->
                     <div class="battle-participant streamer-side">
-                        <img class="battle-avatar ${isWin ? 'winner-ring' : (isLose ? 'loser-ring' : '')}" src="${sAvatar}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
+                        <img class="battle-avatar ${isWin ? 'winner-ring' : (isLose ? 'loser-ring' : '')}" src="${escapeHtml(sAvatar)}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
                         <div class="participant-details">
                             <span class="participant-name">${escapeHtml(b.streamer_display_name || b.streamer_username)}</span>
                             <span class="participant-uname">@${escapeHtml(b.streamer_username)}</span>
@@ -2478,7 +2513,7 @@ function renderBattlesFeed(data) {
                             <span class="participant-uname">@${escapeHtml(b.opponent_username || 'unbekannt')}</span>
                             <span class="participant-score ${isLose ? 'score-win' : (isWin ? 'score-lose' : '')}">${oScore.toLocaleString("de-DE")}</span>
                         </div>
-                        <img class="battle-avatar ${isLose ? 'winner-ring' : (isWin ? 'loser-ring' : '')}" src="${oAvatar}" alt="Opponent" onerror="this.src='static/avatar_default.png';">
+                        <img class="battle-avatar ${isLose ? 'winner-ring' : (isWin ? 'loser-ring' : '')}" src="${escapeHtml(oAvatar)}" alt="Opponent" onerror="this.src='static/avatar_default.png';">
                     </div>
                 </div>
             `;
@@ -2489,7 +2524,7 @@ function renderBattlesFeed(data) {
                 <div class="battle-card-header">
                     <div style="display:flex; align-items:center;">
                         ${modeBadge}
-                        <span class="battle-meta-time">Duell #${escapeHtml(String(b.battle_id || b.id))} · ${matchDate} · ${durStr}</span>
+                        <span class="battle-meta-time">Duell #${escapeHtml(String(b.battle_id || b.id))} · ${escapeHtml(matchDate)} · ${durStr}</span>
                     </div>
                     <span class="result-badge ${resultClass}">${resultLabel}</span>
                 </div>
@@ -2601,7 +2636,7 @@ function renderBattleRivals(rivals) {
             <tr>
                 <td>
                     <div style="display:flex; align-items:center; gap:8px;">
-                        <img src="${av}" alt="Avatar" style="width:28px; height:28px; border-radius:50%; object-fit:cover;" onerror="this.src='static/avatar_default.png';">
+                        <img src="${escapeHtml(av)}" alt="Avatar" style="width:28px; height:28px; border-radius:50%; object-fit:cover;" onerror="this.src='static/avatar_default.png';">
                         <div>
                             <strong>${escapeHtml(r.opponent_display_name || r.opponent_username)}</strong>
                             <div class="muted" style="font-size:11px;">@${escapeHtml(r.opponent_username)}</div>
@@ -2733,7 +2768,7 @@ async function openBattleGraphicModal(battleId) {
                             </div>
                             <div class="stylized-avatar-wrap">
                                 ${isWinnerSlot ? '<div class="stylized-crown">👑</div>' : ''}
-                                <img class="stylized-avatar ${isWinnerSlot ? 'winner-glow' : ''}" style="width:64px; height:64px;" src="${p.avatar}" alt="${escapeHtml(p.username)}" onerror="this.src='static/avatar_default.png';">
+                                <img class="stylized-avatar ${isWinnerSlot ? 'winner-glow' : ''}" style="width:64px; height:64px;" src="${escapeHtml(p.avatar)}" alt="${escapeHtml(p.username)}" onerror="this.src='static/avatar_default.png';">
                             </div>
                             <div class="stylized-name" style="font-size:13px; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(p.name)}</div>
                             <div class="stylized-uname" style="font-size:11px;">@${escapeHtml(p.username)}</div>
@@ -2756,7 +2791,7 @@ async function openBattleGraphicModal(battleId) {
                         <div class="stylized-chip-player">
                             <div class="stylized-avatar-wrap">
                                 ${isWin ? '<div class="stylized-crown">👑</div>' : ''}
-                                <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${sAvatar}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
+                                <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${escapeHtml(sAvatar)}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
                             </div>
                             <div class="stylized-name" style="font-size:13px; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(b.streamer_display_name || b.streamer_username)}</div>
                             <div class="stylized-uname" style="font-size:11px;">@${escapeHtml(b.streamer_username)}</div>
@@ -2764,7 +2799,7 @@ async function openBattleGraphicModal(battleId) {
                         <div class="stylized-chip-player">
                             <div class="stylized-avatar-wrap">
                                 ${isWin ? '<div class="stylized-crown">👑</div>' : ''}
-                                <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${b.teammate_avatar_url || 'static/avatar_default.png'}" alt="Partner" onerror="this.src='static/avatar_default.png';">
+                                <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${escapeHtml(b.teammate_avatar_url || 'static/avatar_default.png')}" alt="Partner" onerror="this.src='static/avatar_default.png';">
                             </div>
                             <div class="stylized-name" style="font-size:13px; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(b.teammate_display_name || b.teammate_username || 'Partner')}</div>
                             <div class="stylized-uname" style="font-size:11px;">@${escapeHtml(b.teammate_username || 'partner')}</div>
@@ -2795,7 +2830,7 @@ async function openBattleGraphicModal(battleId) {
                         <div class="stylized-chip-player">
                             <div class="stylized-avatar-wrap">
                                 ${isLose ? '<div class="stylized-crown">👑</div>' : ''}
-                                <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${oAvatar}" alt="Gegner" onerror="this.src='static/avatar_default.png';">
+                                <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${escapeHtml(oAvatar)}" alt="Gegner" onerror="this.src='static/avatar_default.png';">
                             </div>
                             <div class="stylized-name" style="font-size:13px; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(b.opponent_display_name || b.opponent_username || 'Gegner')}</div>
                             <div class="stylized-uname" style="font-size:11px;">@${escapeHtml(b.opponent_username || 'gegner')}</div>
@@ -2803,7 +2838,7 @@ async function openBattleGraphicModal(battleId) {
                         <div class="stylized-chip-player">
                             <div class="stylized-avatar-wrap">
                                 ${isLose ? '<div class="stylized-crown">👑</div>' : ''}
-                                <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${b.opponent2_avatar_url || 'static/avatar_default.png'}" alt="Gegner 2" onerror="this.src='static/avatar_default.png';">
+                                <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" style="width:60px; height:60px;" src="${escapeHtml(b.opponent2_avatar_url || 'static/avatar_default.png')}" alt="Gegner 2" onerror="this.src='static/avatar_default.png';">
                             </div>
                             <div class="stylized-name" style="font-size:13px; max-width:96px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(b.opponent2_display_name || b.opponent2_username || 'Gegner 2')}</div>
                             <div class="stylized-uname" style="font-size:11px;">@${escapeHtml(b.opponent2_username || 'gegner2')}</div>
@@ -2820,7 +2855,7 @@ async function openBattleGraphicModal(battleId) {
                 <div class="stylized-fighter">
                     <div class="stylized-avatar-wrap">
                         ${isWin ? '<div class="stylized-crown">👑</div>' : ''}
-                        <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" src="${sAvatar}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
+                        <img class="stylized-avatar ${isWin ? 'winner-glow' : ''}" src="${escapeHtml(sAvatar)}" alt="Streamer" onerror="this.src='static/avatar_default.png';">
                     </div>
                     <div class="stylized-name">${escapeHtml(b.streamer_display_name || b.streamer_username)}</div>
                     <div class="stylized-uname">@${escapeHtml(b.streamer_username)}</div>
@@ -2846,7 +2881,7 @@ async function openBattleGraphicModal(battleId) {
                 <div class="stylized-fighter">
                     <div class="stylized-avatar-wrap">
                         ${isLose ? '<div class="stylized-crown">👑</div>' : ''}
-                        <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" src="${oAvatar}" alt="Gegner" onerror="this.src='static/avatar_default.png';">
+                        <img class="stylized-avatar ${isLose ? 'winner-glow' : ''}" src="${escapeHtml(oAvatar)}" alt="Gegner" onerror="this.src='static/avatar_default.png';">
                     </div>
                     <div class="stylized-name">${escapeHtml(b.opponent_display_name || b.opponent_username || 'Gegner')}</div>
                     <div class="stylized-uname">@${escapeHtml(b.opponent_username || 'unbekannt')}</div>
@@ -2859,7 +2894,7 @@ async function openBattleGraphicModal(battleId) {
         cardContainer.innerHTML = `
             <div class="stylized-battle-header">
                 <span class="stylized-brand">${brandTitle}</span>
-                <span class="stylized-time">${matchDate} · ${durStr}</span>
+                <span class="stylized-time">${escapeHtml(matchDate)} · ${durStr}</span>
             </div>
 
             ${arenaHtml}
@@ -2900,7 +2935,7 @@ async function openBattleGraphicModal(battleId) {
             if (gifts.length > 0) {
                 giftsContainer.style.display = "block";
                 giftsList.innerHTML = gifts.map(g => {
-                    const icon = g.gift_icon_url ? `<img src="${g.gift_icon_url}" alt="gift">` : '';
+                    const icon = g.gift_icon_url ? `<img src="${escapeHtml(g.gift_icon_url)}" alt="gift">` : '';
                     return `
                         <div class="battle-gift-pill">
                             ${icon}
