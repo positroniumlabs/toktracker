@@ -339,7 +339,7 @@ verify_schema() {
         assert_db_value 2 "Unique-Indizes" "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema=DATABASE() AND ((table_name='tiktok_battles' AND index_name='uq_battles_streamer_battle') OR (table_name='stream_sessions' AND index_name='uq_stream_sessions_active'))"
     fi
     if (( APPLY_REVENUE )); then
-        assert_db_value 1 "Rollup-Gate" "SELECT COALESCE(MAX(CAST(value AS UNSIGNED)),0) FROM settings WHERE `key`='gift_rollups_ready'"
+        assert_db_value 1 "Rollup-Gate" "SELECT COALESCE(MAX(CAST(value AS UNSIGNED)),0) FROM settings WHERE \`key\`='gift_rollups_ready'"
         assert_db_value 1 "Raw/Rollup-Paritaet" "SELECT CASE WHEN ABS(COALESCE((SELECT SUM(usd_net) FROM gift_events),0)-COALESCE((SELECT SUM(usd_net) FROM gift_daily),0)) <= 0.10 THEN 1 ELSE 0 END"
     fi
     assert_db_value "$GIFT_COUNT_BEFORE" "Gift-Events unveraendert" "SELECT COUNT(*) FROM gift_events"
