@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import time
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List
 
 from shared.database import (
     get_db,
@@ -65,7 +65,13 @@ def _is_retryable(exc: Exception) -> bool:
     return "(1020," in text or "(1213," in text or "deadlock" in text.lower()
 
 
-def _run_batches(sql: str, rows: List[tuple], label: str) -> None:
+def _run_batches(
+    sql: str,
+    rows: List[tuple],
+    label: str,
+    *,
+    show_progress: bool = True,
+) -> None:
     for start in range(0, len(rows), BATCH_SIZE):
         batch = rows[start : start + BATCH_SIZE]
         for attempt in range(1, 6):
@@ -78,8 +84,33 @@ def _run_batches(sql: str, rows: List[tuple], label: str) -> None:
                     raise
                 print(f"{label}: Retry {attempt}/5 nach DB-Konflikt: {exc}")
                 time.sleep(0.5 * attempt)
-        if start % (BATCH_SIZE * 10) == 0:
+        if show_progress and start % (BATCH_SIZE * 10) == 0:
             print(f"{label}: {min(start + BATCH_SIZE, len(rows))}/{len(rows)}")
+
+
+def _iter_gift_batches(cutoff: str, batch_size: int = BATCH_SIZE) -> Iterator[List[Any]]:
+    """Liest Gift-Events keyset-paginiert statt den gesamten Bestand zu laden."""
+    if batch_size < 1:
+        raise ValueError("batch_size muss positiv sein")
+    last_id = 0
+    while True:
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, streamer_id, total_coins
+                FROM gift_events
+                WHERE created_at >= ? AND id > ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (cutoff, last_id, batch_size),
+            ).fetchall()
+        if not rows:
+            return
+        yield rows
+        last_id = int(rows[-1]["id"])
+        if len(rows) < batch_size:
+            return
 
 
 def migrate(cutoff: str, apply: bool, rebuild_rollups: bool = False) -> None:
@@ -107,61 +138,58 @@ def migrate(cutoff: str, apply: bool, rebuild_rollups: bool = False) -> None:
             "SELECT COALESCE(SUM(usd_net), 0) AS total FROM gift_events WHERE created_at >= ?",
             (cutoff,),
         ).fetchone()
-        gift_rows = conn.execute(
-            """
-            SELECT id, streamer_id, total_coins
-            FROM gift_events
-            WHERE created_at >= ?
-            ORDER BY id ASC
-            """,
-            (cutoff,),
-        ).fetchall()
     old_total = float(old_row["total"] or 0.0) if old_row else 0.0
 
     profile_cache: Dict[int, Any] = {}
     new_total = 0.0
-    updates: List[tuple] = []
-    for row in gift_rows:
-        streamer_id = int(row["streamer_id"])
-        coins = int(row["total_coins"] or 0)
-        profile = profile_cache.get(streamer_id)
-        if profile is None:
-            profile = get_revenue_profile_for_streamer(streamer_id)
-            profile_cache[streamer_id] = profile
-        revenue = compute_gift_revenue(coins, profile)
-        snapshot = normalize_profile(profile)
-        new_total += float(revenue["usd_net"])
-        updates.append(
-            (
-                revenue["usd_net"],
-                revenue["eur_net"],
-                revenue["usd_gross"],
-                revenue["eur_gross"],
-                revenue["usd_net_low"],
-                revenue["usd_net_high"],
-                revenue["eur_net_low"],
-                revenue["eur_net_high"],
-                int(profile["id"]) if profile and profile.get("id") else None,
-                snapshot["coin_price_usd"],
-                snapshot["creator_share_pct"],
-                snapshot["agency_share_pct"],
-                snapshot["payout_fee_pct"],
-                snapshot["tax_pct"],
-                snapshot["fx_rate"],
-                int(row["id"]),
+    gift_count = 0
+    for rows in _iter_gift_batches(cutoff):
+        updates: List[tuple] = []
+        for row in rows:
+            streamer_id = int(row["streamer_id"])
+            coins = int(row["total_coins"] or 0)
+            profile = profile_cache.get(streamer_id)
+            if profile is None:
+                profile = get_revenue_profile_for_streamer(streamer_id)
+                profile_cache[streamer_id] = profile
+            revenue = compute_gift_revenue(coins, profile)
+            snapshot = normalize_profile(profile)
+            new_total += float(revenue["usd_net"])
+            gift_count += 1
+            updates.append(
+                (
+                    revenue["usd_net"],
+                    revenue["eur_net"],
+                    revenue["usd_gross"],
+                    revenue["eur_gross"],
+                    revenue["usd_net_low"],
+                    revenue["usd_net_high"],
+                    revenue["eur_net_low"],
+                    revenue["eur_net_high"],
+                    int(profile["id"]) if profile and profile.get("id") else None,
+                    snapshot["coin_price_usd"],
+                    snapshot["creator_share_pct"],
+                    snapshot["agency_share_pct"],
+                    snapshot["payout_fee_pct"],
+                    snapshot["tax_pct"],
+                    snapshot["fx_rate"],
+                    int(row["id"]),
+                )
             )
-        )
+        if apply:
+            _run_batches(GIFT_UPDATE_SQL, updates, "Gift-Events", show_progress=False)
+        previous_count = gift_count - len(rows)
+        if gift_count // 50000 > previous_count // 50000:
+            print(f"Gift-Events verarbeitet: {gift_count}", flush=True)
 
     print(f"Cutoff:      {cutoff}")
-    print(f"Gift-Events: {len(updates)}")
+    print(f"Gift-Events: {gift_count}")
     print(f"Altes Netto (USD): {old_total:,.2f}")
     print(f"Neues Netto (USD): {new_total:,.2f}")
     print(f"Delta (USD):       {new_total - old_total:,.2f}")
     if not apply:
         print("Dry-Run – nichts geschrieben. Mit --apply ausführen.")
         return
-
-    _run_batches(GIFT_UPDATE_SQL, updates, "Gift-Events")
 
     # Battles ab Cutoff ebenfalls mit dem Profil neu bewerten.
     with get_db() as conn:
