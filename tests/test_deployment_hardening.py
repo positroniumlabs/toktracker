@@ -40,6 +40,13 @@ class TestComposeS11Secrets(unittest.TestCase):
         for service in ("ingest", "bot", "scheduler"):
             self.assertNotIn("env_file:", _service_block(service), service)
 
+    def test_bot_teilt_session_secret_fuer_stream_links_mit_app(self):
+        # telegram_service signiert im Bot, routers/alerts verifiziert in der App.
+        self.assertIn("env_file:", _service_block("app"))
+        bot = _service_block("bot")
+        self.assertIn("- SESSION_SECRET=${SESSION_SECRET:?", bot)
+        self.assertIn("STREAM_LINK_TTL_SECONDS", bot)
+
     def test_redis_requirepass_und_persistenz(self):
         block = _service_block("redis")
         self.assertIn("--requirepass", block)

@@ -259,9 +259,10 @@ services:
     stop_grace_period: 20s
     command: ["python", "-m", "services.bot.main"]
     # S-11: kein pauschales env_file mehr – nur die Vars, die der Bot
-    # (telegram_service/bot_client/healthcheck) tatsaechlich liest. Secrets wie
-    # SESSION_SECRET, TIKTOK_SESSION_ID und MYSQL_ROOT_PASSWORD bleiben
-    # ausserhalb dieses Containers. Defaults entsprechen shared/config.py.
+    # (telegram_service/bot_client/healthcheck) tatsaechlich liest. Das
+    # SESSION_SECRET wird fuer Stream-Link-Signaturen mit der App geteilt;
+    # TIKTOK_SESSION_ID und MYSQL_ROOT_PASSWORD bleiben ausserhalb dieses
+    # Containers. Defaults entsprechen shared/config.py.
     environment:
       - SERVICE_ROLE=bot
       - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
@@ -291,7 +292,8 @@ services:
       # Service-zu-Service-API-Key (primary_api_key in telegram_service)
       - TIKTOK_API_KEY=${TIKTOK_API_KEY:-}
       - TIKTOK_API_KEYS=${TIKTOK_API_KEYS:-}
-      # Live-Alerts & signierte Stream-Links
+      # Live-Alerts & signierte Stream-Links (gleiche Signatur wie in der App)
+      - SESSION_SECRET=${SESSION_SECRET:?SESSION_SECRET fehlt - .env pruefen}
       - LIVE_ALERT_MIN_OFFLINE_MINUTES=${LIVE_ALERT_MIN_OFFLINE_MINUTES:-5}
       - STREAM_LINK_TTL_SECONDS=${STREAM_LINK_TTL_SECONDS:-21600}
     depends_on:
