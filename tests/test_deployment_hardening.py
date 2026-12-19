@@ -90,6 +90,8 @@ class TestComposeS12DockerSocket(unittest.TestCase):
         self.assertIn("POST=0", block)
         self.assertIn("EXEC=0", block)
         self.assertIn("EVENTS=1", block)
+        # docker-gen benoetigt zusaetzlich lesende Network-Discovery.
+        self.assertIn("NETWORKS=1", block)
         self.assertIn(":ro", block)
 
     def test_kein_post_oder_exec_irgendwo_freigeschaltet(self):

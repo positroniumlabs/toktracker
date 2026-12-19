@@ -64,12 +64,13 @@ services:
       - VERSION=1
       - PING=1
       - EVENTS=1
-      # Bewusst deaktiviert: Schreibzugriffe und sensible Bereiche
+      # Schreibzugriffe und sensible Bereiche bleiben deaktiviert.
+      # NETWORKS=1 ist nur lesende Discovery fuer nginx-proxy/docker-gen.
       - POST=0
       - EXEC=0
       - IMAGES=0
       - VOLUMES=0
-      - NETWORKS=0
+      - NETWORKS=1
       - SERVICES=0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
