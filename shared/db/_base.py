@@ -265,6 +265,16 @@ def is_transient_db_error(exc: Exception) -> bool:
     return isinstance(code, int) and code in _TRANSIENT_DB_ERROR_CODES
 
 
+def is_duplicate_entry_error(exc: Exception) -> bool:
+    """True bei MariaDB/MySQL-Fehler 1062 (Duplicate entry for key ...).
+
+    Wird z.B. verwendet, um Unique-Constraint-Races (F-04/F-10) von anderen
+    DB-Fehlern zu unterscheiden.
+    """
+    code = getattr(exc, "args", (None,))[0]
+    return code == 1062
+
+
 @contextmanager
 def get_db() -> Generator[Any, None, None]:
     """

@@ -633,6 +633,26 @@ def _init_schema() -> None:
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
+        # Scoped API-Keys (Vorbereitung; Auth-Anbindung erfolgt in der API-Schicht).
+        # Gespeichert wird nur der SHA-256-Hash + ein Hint, niemals das Secret.
+        # scopes = '' bedeutet Legacy-Vollzugriff; sonst Komma-liste von Capabilities.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS api_keys (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                name VARCHAR(191) NOT NULL,
+                secret_hash CHAR(64) NOT NULL,
+                secret_hint VARCHAR(32) NOT NULL DEFAULT '',
+                scopes TEXT NOT NULL,
+                created_by VARCHAR(191) NOT NULL DEFAULT '',
+                created_at DATETIME NOT NULL,
+                last_used_at DATETIME NULL,
+                enabled TINYINT NOT NULL DEFAULT 1,
+                UNIQUE KEY uq_api_keys_name (name),
+                UNIQUE KEY uq_api_keys_secret_hash (secret_hash)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
 
         _ensure_column(conn, "tiktok_battles", "battle_mode", "VARCHAR(32) DEFAULT '1v1'")
         _ensure_column(conn, "tiktok_battles", "teammate_user_id", "VARCHAR(128) DEFAULT ''")

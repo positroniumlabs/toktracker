@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     pymysql = None  # type: ignore
     PYMYSQL_AVAILABLE = False
 
+from shared.api_keys import parse_api_key_entries
 from shared.config import config
 from shared.db._base import DEFAULT_SETTINGS, get_db
 
@@ -145,6 +146,47 @@ def transform_api_keys_entries(transform: "Callable[[str], str]") -> str:
         )
     invalidate_settings_cache()
     return new_value
+
+
+def remove_legacy_api_key(name: str) -> bool:
+    """Entfernt einen Legacy-Namen atomar aus ``api_keys`` und ``api_key``.
+
+    Beide Settings-Rows werden mit ``FOR UPDATE`` gesperrt, damit eine
+    Hash-Migration nicht durch einen parallelen Schreibzugriff einen
+    Klartext-Key überschreibt oder stehen lässt. Die Rückgabe zeigt, ob
+    mindestens ein Eintrag entfernt wurde.
+    """
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return False
+    removed = False
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT `key`, `value` FROM settings
+            WHERE `key` IN ('api_keys', 'api_key')
+            ORDER BY `key`
+            FOR UPDATE
+            """,
+        ).fetchall()
+        current = {str(row["key"]): str(row["value"] or "") for row in rows}
+        for key, default_name in (("api_keys", "key"), ("api_key", "configured")):
+            entries = parse_api_key_entries(current.get(key, ""), default_name=default_name)
+            kept = [entry for entry in entries if entry.name != clean_name]
+            if len(kept) == len(entries):
+                continue
+            removed = True
+            value = ",".join(f"{entry.name}:{entry.secret}" for entry in kept)
+            conn.execute(
+                """
+                INSERT INTO settings (`key`, `value`) VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)
+                """,
+                (key, value),
+            )
+    if removed:
+        invalidate_settings_cache()
+    return removed
 
 
 SECRET_SETTING_KEYS = ("api_key", "api_keys")

@@ -19,7 +19,8 @@ from shared.database import get_settings, update_settings
 class TestApiKeysApi(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._previous_managed = str(get_settings().get("api_keys") or "")
-        update_settings({"api_keys": ""})
+        self._previous_single = str(get_settings().get("api_key") or "")
+        update_settings({"api_keys": "", "api_key": ""})
 
         self.transport = httpx.ASGITransport(app=app)
         self.client = httpx.AsyncClient(transport=self.transport, base_url="http://testserver")
@@ -28,7 +29,9 @@ class TestApiKeysApi(unittest.IsolatedAsyncioTestCase):
         }
 
     async def asyncTearDown(self):
-        update_settings({"api_keys": self._previous_managed})
+        update_settings(
+            {"api_keys": self._previous_managed, "api_key": self._previous_single}
+        )
         await self.client.aclose()
 
     async def _create(self, name: str) -> str:

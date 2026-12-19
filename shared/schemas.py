@@ -41,6 +41,17 @@ class ApiKeyCreateRequest(BaseModel):
         max_length=32,
         description="Eindeutiger Name des API-Keys (A-Z, a-z, 0-9, _ und -)",
     )
+    scopes: Optional[List[str]] = Field(
+        None,
+        description="Explizite Web-Capabilities; null/omitted bedeutet Legacy-Vollzugriff",
+    )
+
+
+class ApiKeyScopesUpdateRequest(BaseModel):
+    scopes: Optional[List[str]] = Field(
+        None,
+        description="Neue Capability-Liste; null stellt ausdrücklich Legacy-Vollzugriff her",
+    )
 
 
 class StreamerAlertCreateRequest(BaseModel):

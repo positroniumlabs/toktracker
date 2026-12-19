@@ -4,7 +4,7 @@
 {% block title %}{{ brand_name }} – Zugriff, Whitelist &amp; Rollen{% endblock %}
 
 {% block head %}
-    <link rel="stylesheet" href="static/access.css?v=2.3.0" />
+    <link rel="stylesheet" href="static/access.css?v=2.4.0" />
 {% endblock %}
 
 {% block content %}
@@ -102,17 +102,38 @@
             <span class="mono muted" id="apiKeysMeta">–</span>
         </div>
 
-        <form id="formCreateApiKey" class="inline-form access-add-form">
-            <input
-                type="text"
-                id="apiKeyNewName"
-                placeholder="Name, z.B. monitoring"
-                pattern="[A-Za-z0-9_-]{1,32}"
-                maxlength="32"
-                autocomplete="off"
-                required
-            />
-            <button type="submit" class="primary sm">Key erzeugen</button>
+        <form id="formCreateApiKey" class="access-api-key-form">
+            <div class="inline-form access-add-form">
+                <input
+                    type="text"
+                    id="apiKeyNewName"
+                    placeholder="Name, z.B. monitoring"
+                    pattern="[A-Za-z0-9_-]{1,32}"
+                    maxlength="32"
+                    autocomplete="off"
+                    required
+                />
+                <select id="apiKeyScopeMode" aria-label="API-Key-Zugriffsumfang">
+                    <option value="scoped">Scoped – nur ausgewählte Rechte</option>
+                    <option value="full">Vollzugriff (Legacy, nur Admin)</option>
+                </select>
+                <button type="submit" class="primary sm">Key erzeugen</button>
+            </div>
+            <fieldset id="apiKeyScopePicker" class="access-scope-picker">
+                <legend>Web-Capabilities für diesen Key</legend>
+                <div class="access-scope-grid">
+                    {% for perm in web_permissions %}
+                    <label class="access-scope-option">
+                        <input type="checkbox" name="apiKeyScopes" value="{{ perm.key }}" />
+                        <span>{{ perm.label }}<code class="mono muted">{{ perm.key }}</code></span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+            <div class="section-hint">
+                Scoped Keys besitzen genau die ausgewählten Rechte. Bot-Capabilities sind nicht vergebenbar.
+                Env- und Legacy-Keys ohne Scope behalten aus Kompatibilität ihren bisherigen Vollzugriff.
+            </div>
         </form>
 
         <div id="apiKeySecretBox" class="access-api-secret" hidden>
@@ -130,12 +151,13 @@
                     <tr>
                         <th>Name</th>
                         <th>Quelle</th>
+                        <th>Scopes</th>
                         <th>Key</th>
                         <th>Aktion</th>
                     </tr>
                 </thead>
                 <tbody id="apiKeysBody">
-                    <tr><td colspan="4" class="muted">Lade API-Keys...</td></tr>
+                    <tr><td colspan="5" class="muted">Lade API-Keys...</td></tr>
                 </tbody>
             </table>
         </div>
@@ -407,9 +429,44 @@
     </div>
 </dialog>
 
+<dialog id="apiKeyScopesDialog" class="access-dialog" aria-labelledby="apiKeyScopesTitle">
+    <form id="formApiKeyScopes" class="access-dialog-card">
+        <header class="access-dialog-header">
+            <div>
+                <div class="section-hint">API-KEY-BERECHTIGUNGEN</div>
+                <h2 id="apiKeyScopesTitle">Scopes bearbeiten</h2>
+                <p id="apiKeyScopesSubject" class="section-hint"></p>
+            </div>
+            <button type="button" class="sm" id="btnCloseApiKeyScopes">Schließen</button>
+        </header>
+        <div class="access-permission-body">
+            <label for="editApiKeyScopeMode" class="mono">Zugriffsumfang</label>
+            <select id="editApiKeyScopeMode">
+                <option value="scoped">Scoped – nur ausgewählte Rechte</option>
+                <option value="full">Vollzugriff (nur Admin)</option>
+            </select>
+            <fieldset id="editApiKeyScopePicker" class="access-scope-picker">
+                <legend>Web-Capabilities</legend>
+                <div class="access-scope-grid">
+                    {% for perm in web_permissions %}
+                    <label class="access-scope-option">
+                        <input type="checkbox" name="editApiKeyScopes" value="{{ perm.key }}" />
+                        <span>{{ perm.label }}<code class="mono muted">{{ perm.key }}</code></span>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+        </div>
+        <footer class="access-dialog-actions">
+            <button type="button" class="sm" id="btnCancelApiKeyScopes">Abbrechen</button>
+            <button type="submit" class="primary sm">Scopes speichern</button>
+        </footer>
+    </form>
+</dialog>
+
 {% include "partials/footer.html" %}
 {% endblock %}
 
 {% block scripts %}
-<script src="static/access.js?v=2.3.0"></script>
+<script src="static/access.js?v=2.4.1"></script>
 {% endblock %}

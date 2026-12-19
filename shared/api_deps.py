@@ -6,13 +6,20 @@ Dependencies verwenden können, ohne ``app`` zu importieren. Ein Import aus
 ``app`` wäre zirkulär, weil ``app`` die Router registriert.
 """
 
+import hashlib
 import hmac
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Cookie, Header, HTTPException, Query, Request
 
-from shared.api_keys import ApiKeyEntry, match_api_key, parse_api_key_entries
+from shared.api_keys import (
+    ApiKeyEntry,
+    ApiKeyMatch,
+    match_api_key_entry,
+    normalize_api_key_scopes,
+    parse_api_key_entries,
+)
 from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.config import config
 from shared.database import (
@@ -131,43 +138,97 @@ def session_payload_from_request(request: Request) -> Optional[Dict[str, Any]]:
     return verify_session_token(token)
 
 
-def _api_key_payload(api_key_name: Optional[str] = None) -> Dict[str, Any]:
-    return {
+def _api_key_payload(
+    api_key_name: Optional[str] = None,
+    scopes: Optional[Tuple[str, ...]] = None,
+    source: str = "legacy",
+) -> Dict[str, Any]:
+    """Baut das Server-Payload; fehlende Scopes bedeuten Legacy-Vollzugriff."""
+    scoped = scopes is not None
+    effective = tuple(scopes or ()) if scoped else tuple(ALL_PERMISSIONS)
+    payload: Dict[str, Any] = {
         "sub": "api_key",
-        "role": ROLE_ADMIN,
+        "auth_type": "api_key",
+        # Scoped Keys dürfen nie allein über die Admin-Rolle Rechte erben.
+        "role": ROLE_VIEWER if scoped else ROLE_ADMIN,
         "is_allowed": True,
-        "permissions": sorted(ALL_PERMISSIONS),
+        "permissions": sorted(effective),
         "api_key_name": api_key_name,
+        "api_key_scopes": sorted(effective) if scoped else None,
+        "api_key_source": source,
     }
+    if scoped:
+        payload["permissions_override"] = sorted(effective)
+    return payload
 
 
-def configured_api_key_entries() -> List[ApiKeyEntry]:
-    """
-    Aktive API-Keys: Env-Keys plus verwaltete Settings-Keys.
+def _managed_api_key_entries() -> List[ApiKeyEntry]:
+    """Liest hashbasierte, verwaltete Keys; Legacy-Installationen ohne Tabelle bleiben lesbar."""
+    from shared.db.api_keys import list_api_keys
 
-    Env-Keys (``TIKTOK_API_KEYS``/``TIKTOK_API_KEY``) bleiben immer aktiv und
-    sind schreibgeschützt. Über die UI verwaltete Keys liegen in
-    ``settings.api_keys`` und werden ergänzt, damit neue Keys auch dann
-    funktionieren, wenn noch ein Legacy-Env-Key gesetzt ist.
-    """
-    entries = list(config.api_key_entries)
-    seen = {entry.secret for entry in entries}
-
-    settings = get_settings()
-    raw = settings.get("api_keys") or settings.get("api_key") or ""
-    for entry in parse_api_key_entries(str(raw)):
-        if entry.secret not in seen:
-            entries.append(entry)
-            seen.add(entry.secret)
+    entries: List[ApiKeyEntry] = []
+    for row in list_api_keys(include_disabled=False, include_hash=True):
+        raw_scopes = row.get("scopes")
+        if raw_scopes in (None, ""):
+            scopes = None
+        elif isinstance(raw_scopes, str):
+            scopes = normalize_api_key_scopes(raw_scopes.split(","))
+        else:
+            scopes = normalize_api_key_scopes(raw_scopes)
+        entries.append(
+            ApiKeyEntry(
+                name=str(row["name"]),
+                scopes=scopes,
+                source="managed",
+                secret_hash=str(row.get("secret_hash") or ""),
+                secret_hint=str(row.get("secret_hint") or ""),
+                enabled=bool(row.get("enabled", 1)),
+            )
+        )
     return entries
 
 
-def match_configured_api_key(provided: str) -> Optional[str]:
-    """Liefert den Namen des passenden API-Keys oder ``None``."""
+def configured_api_key_entries() -> List[ApiKeyEntry]:
+    """Kombiniert Env-, Hash-Tabellen- und Legacy-Settings-Keys in dieser Priorität."""
+    entries = [entry._replace(source="env") for entry in config.api_key_entries]
+    seen_secrets = {entry.secret for entry in entries if entry.secret}
+    seen_hashes = {
+        hashlib.sha256(entry.secret.encode("utf-8")).hexdigest()
+        for entry in entries
+        if entry.secret
+    }
+
+    for entry in _managed_api_key_entries():
+        if entry.secret_hash and entry.secret_hash in seen_hashes:
+            continue
+        entries.append(entry)
+        if entry.secret_hash:
+            seen_hashes.add(entry.secret_hash)
+
+    settings = get_settings()
+    legacy_entries = parse_api_key_entries(str(settings.get("api_keys") or ""))
+    legacy_entries.extend(parse_api_key_entries(str(settings.get("api_key") or "")))
+    for entry in legacy_entries:
+        digest = hashlib.sha256(entry.secret.encode("utf-8")).hexdigest()
+        if entry.secret not in seen_secrets and digest not in seen_hashes:
+            entries.append(entry._replace(source="legacy_db"))
+            seen_secrets.add(entry.secret)
+            seen_hashes.add(digest)
+    return entries
+
+
+def resolve_configured_api_key(provided: str) -> Optional[ApiKeyMatch]:
+    """Liefert Name, Scopes und Quelle des passenden Keys oder ``None``."""
     clean = (provided or "").strip()
     if not clean:
         return None
-    return match_api_key(clean, configured_api_key_entries())
+    return match_api_key_entry(clean, configured_api_key_entries())
+
+
+def match_configured_api_key(provided: str) -> Optional[str]:
+    """Abwärtskompatible Namensrückgabe für Gate und Analytics."""
+    matched = resolve_configured_api_key(provided)
+    return matched.name if matched else None
 
 
 def resolve_access_payload(
@@ -189,9 +250,15 @@ def resolve_access_payload(
         return session_payload
 
     provided = provided_api_key(x_api_key, api_key)
-    matched_name = match_configured_api_key(provided)
-    if matched_name:
-        return _api_key_payload(matched_name)
+    matched = resolve_configured_api_key(provided)
+    if matched:
+        payload = _api_key_payload(matched.name, matched.scopes, matched.source)
+        if permission and not has_permission(payload, permission):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Zugriff verweigert: Dem API-Key fehlt die Capability '{permission}'.",
+            )
+        return payload
 
     raise HTTPException(
         status_code=401,

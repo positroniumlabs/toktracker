@@ -430,11 +430,19 @@ def has_any_permission(payload: Optional[Dict[str, Any]], permissions: Any) -> b
 
 
 def session_permissions(payload: Optional[Dict[str, Any]]) -> FrozenSet[str]:
-    """Alle effektiven Rechte eines Session-Payloads (fuer Frontend/Mini-App)."""
+    """Alle effektiven Rechte; nur API-Key-Payloads dürfen einen Scope-Override tragen."""
     if not payload:
         return frozenset()
     if is_blocked(payload.get("is_allowed", 1)):
         return frozenset()
+    if payload.get("auth_type") == "api_key" and payload.get("permissions_override") is not None:
+        override = payload.get("permissions_override")
+        if not isinstance(override, (list, tuple, set, frozenset)):
+            return frozenset()
+        return frozenset(
+            str(permission) for permission in override
+            if str(permission) in ALL_PERMISSIONS
+        )
     return resolve_permissions(
         payload.get("role"),
         1,

@@ -333,15 +333,16 @@ class AppConfig:
 
     @property
     def api_key_entries(self) -> List[ApiKeyEntry]:
-        """Aktive API-Keys aus der Umgebung (Liste vor Legacy-Einzelkey)."""
-        raw = (self.api_keys_raw or "").strip()
-        if raw:
-            return parse_api_key_entries(raw)
-        return parse_api_key_entries(self.api_key)
+        """Kombiniert Env-Liste und Legacy-Einzelkey ohne Dopplung des Secrets."""
+        entries = parse_api_key_entries((self.api_keys_raw or "").strip())
+        for entry in parse_api_key_entries(self.api_key):
+            if all(entry.secret != existing.secret for existing in entries):
+                entries.append(entry)
+        return entries
 
     @property
     def primary_api_key(self) -> str:
-        """Erster konfigurierter Key (Session-Ableitung & Service-zu-Service)."""
+        """Erster konfigurierter Key für Service-zu-Service (Listenpriorität)."""
         entries = self.api_key_entries
         if entries:
             return entries[0].secret

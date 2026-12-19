@@ -87,10 +87,12 @@ from schemas import (
 )
 from shared.access_gate import is_exempt_path, session_grants_access, wants_json
 from shared.api_deps import (
+    configured_api_key_entries,
     extract_session_token,
     match_configured_api_key,
     provided_api_key,
     require_permission,
+    resolve_configured_api_key,
     session_payload_from_request,
     verify_admin_or_api_key,  # noqa: F401 - Re-Export für Abwärtskompatibilität
     verify_session_token,
@@ -125,6 +127,7 @@ from shared.permissions import (
     ROLE_MODERATOR,
     ROLE_PERMISSIONS,
     ROLE_USER,
+    ROLE_VIEWER,
     ROLES,
     has_permission,
     is_blocked,
@@ -201,8 +204,9 @@ async def lifespan(app_instance: FastAPI):
         config.session_secret_source,
     )
 
+    init_db()
     if config.api_only:
-        if not config.api_key_entries:
+        if not configured_api_key_entries():
             logger.warning(
                 "API_ONLY=1, aber kein API-Key konfiguriert – die API ist nur dann geschützt, "
                 "wenn ACCESS_GATE=whitelist greift."
@@ -212,7 +216,6 @@ async def lifespan(app_instance: FastAPI):
                 "API_ONLY=1 und ACCESS_GATE=off – die API ist ohne API-Key öffentlich erreichbar."
             )
 
-    init_db()
     with get_db() as conn:
         count = conn.execute("SELECT COUNT(*) FROM streamers").fetchone()[0]
         if count == 0:
@@ -1468,16 +1471,21 @@ def api_auth_me(
     if session_payload:
         return _identity_from_session(session_payload)
 
-    matched_name = match_configured_api_key(provided_api_key(x_api_key, api_key))
-    if matched_name:
+    matched = resolve_configured_api_key(provided_api_key(x_api_key, api_key))
+    if matched:
+        unscoped = matched.scopes is None
+        effective = ALL_PERMISSIONS if unscoped else frozenset(matched.scopes or ())
         return {
             "authenticated": True,
             "auth_type": "api_key",
-            "api_key_name": matched_name,
-            "is_admin": True,
+            "auth_provider": "api_key",
+            "api_key_name": matched.name,
+            "api_key_source": matched.source,
+            "api_key_scopes": list(matched.scopes) if matched.scopes is not None else None,
+            "is_admin": unscoped,
             "is_whitelisted": True,
-            "role": ROLE_ADMIN,
-            "permissions": sorted(ALL_PERMISSIONS),
+            "role": ROLE_ADMIN if unscoped else ROLE_VIEWER,
+            "permissions": sorted(effective),
             "admin_label": "api_key",
             "exp": None,
         }

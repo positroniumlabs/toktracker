@@ -14,6 +14,8 @@
         accessMode: "whitelist",
         permissionUserId: null,
         permissionData: null,
+        apiKeys: { env: [], managed: [] },
+        editingApiKeyName: null,
     };
 
     var ROLE_LABELS = {
@@ -347,6 +349,18 @@
         }
     }
 
+    function apiKeyScopeBadges(scopes) {
+        if (scopes === null || typeof scopes === "undefined") {
+            return '<span class="status-tag">FULL</span>';
+        }
+        if (!scopes.length) {
+            return '<span class="muted">–</span>';
+        }
+        return scopes.map(function (scope) {
+            return '<span class="status-tag live">' + esc(scope) + "</span>";
+        }).join(" ");
+    }
+
     function renderApiKeyRows(data) {
         var rows = [];
         (data.env || []).forEach(function (key) {
@@ -354,33 +368,40 @@
                 "<tr>" +
                     "<td><strong>" + esc(key.name) + "</strong></td>" +
                     '<td><span class="status-tag">ENV</span></td>' +
+                    "<td>" + apiKeyScopeBadges(key.scopes) + "</td>" +
                     '<td class="mono muted">' + esc(key.masked) + "</td>" +
                     '<td class="muted">schreibgeschützt</td>' +
                     "</tr>"
             );
         });
         (data.managed || []).forEach(function (key) {
+            var sourceLabel = key.source === "legacy_settings" ? "LEGACY" : "VERWALTET";
             rows.push(
                 "<tr>" +
                     "<td><strong>" + esc(key.name) + "</strong></td>" +
-                    '<td><span class="status-tag live">VERWALTET</span></td>' +
+                    '<td><span class="status-tag live">' + sourceLabel + "</span></td>" +
+                    "<td>" + apiKeyScopeBadges(key.scopes) + "</td>" +
                     '<td class="mono muted">' + esc(key.masked) + "</td>" +
                     '<td class="access-key-actions">' +
+                    '<button type="button" class="sm" data-key-action="scopes" data-key-name="' +
+                    esc(key.name) + '">Scopes</button>' +
                     '<button type="button" class="sm" data-key-action="rotate" data-key-name="' +
-                    esc(key.name) +
-                    '">Rotieren</button>' +
+                    esc(key.name) + '">Rotieren</button>' +
                     '<button type="button" class="sm" data-key-action="delete" data-key-name="' +
-                    esc(key.name) +
-                    '">Löschen</button>' +
+                    esc(key.name) + '">Löschen</button>' +
                     "</td>" +
                     "</tr>"
             );
         });
-        if (data.legacy_db) {
+        var legacySingleListed = (data.managed || []).some(function (key) {
+            return key.name === "configured" && key.source === "legacy_settings";
+        });
+        if (data.legacy_db && !legacySingleListed) {
             rows.push(
                 "<tr>" +
                     "<td><strong>legacy (settings.api_key)</strong></td>" +
                     '<td><span class="status-tag">LEGACY</span></td>' +
+                    "<td>" + apiKeyScopeBadges(null) + "</td>" +
                     '<td class="mono muted">' + esc(data.legacy_db.masked) + "</td>" +
                     '<td class="muted">schreibgeschützt</td>' +
                     "</tr>"
@@ -390,21 +411,65 @@
         if (body) {
             body.innerHTML = rows.length
                 ? rows.join("")
-                : '<tr><td colspan="4" class="muted">Noch keine API-Keys.</td></tr>';
+                : '<tr><td colspan="5" class="muted">Noch keine API-Keys.</td></tr>';
         }
         var meta = el("apiKeysMeta");
         if (meta) {
-            var count =
-                (data.env || []).length +
-                (data.managed || []).length +
-                (data.legacy_db ? 1 : 0);
-            meta.textContent = count + " Einträge · " + (data.effective_count || 0) + " aktiv";
+            meta.textContent = rows.length + " Einträge · " + (data.effective_count || 0) + " aktiv";
         }
     }
 
     async function loadApiKeys() {
         var data = await fetchJSON("api/v1/api-keys");
+        state.apiKeys = data;
         renderApiKeyRows(data);
+    }
+
+    function selectedApiKeyScopes(inputName) {
+        return Array.prototype.map.call(
+            document.querySelectorAll('input[name="' + inputName + '"]:checked'),
+            function (input) { return input.value; }
+        );
+    }
+
+    function syncApiKeyScopePicker(modeId, pickerId) {
+        var mode = el(modeId);
+        var picker = el(pickerId);
+        if (!mode || !picker) return;
+        var scoped = mode.value === "scoped";
+        picker.hidden = !scoped;
+        Array.prototype.forEach.call(picker.querySelectorAll("input"), function (input) {
+            input.disabled = !scoped;
+        });
+    }
+
+    function openApiKeyScopes(name) {
+        var key = (state.apiKeys.managed || []).find(function (entry) {
+            return entry.name === name;
+        });
+        var dialog = el("apiKeyScopesDialog");
+        if (!key || !dialog) return;
+        state.editingApiKeyName = name;
+        el("apiKeyScopesSubject").textContent = name;
+        var full = key.scopes === null || typeof key.scopes === "undefined";
+        el("editApiKeyScopeMode").value = full ? "full" : "scoped";
+        Array.prototype.forEach.call(
+            document.querySelectorAll('input[name="editApiKeyScopes"]'),
+            function (input) {
+                input.checked = !full && (key.scopes || []).indexOf(input.value) !== -1;
+            }
+        );
+        syncApiKeyScopePicker("editApiKeyScopeMode", "editApiKeyScopePicker");
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "open");
+    }
+
+    function closeApiKeyScopes() {
+        var dialog = el("apiKeyScopesDialog");
+        if (!dialog) return;
+        if (typeof dialog.close === "function") dialog.close();
+        else dialog.removeAttribute("open");
+        state.editingApiKeyName = null;
     }
 
     function showApiKeySecret(name, secret) {
@@ -760,15 +825,70 @@
                 var nameInput = el("apiKeyNewName");
                 if (!nameInput) return;
                 try {
+                    var mode = el("apiKeyScopeMode");
+                    var payload = { name: nameInput.value.trim() };
+                    if (mode && mode.value === "scoped") {
+                        payload.scopes = selectedApiKeyScopes("apiKeyScopes");
+                        if (!payload.scopes.length) {
+                            throw new Error("Bitte mindestens eine Capability auswählen oder Vollzugriff wählen.");
+                        }
+                    }
                     var result = await fetchJSON("api/v1/api-keys", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ name: nameInput.value.trim() }),
+                        body: JSON.stringify(payload),
                     });
                     nameInput.value = "";
+                    Array.prototype.forEach.call(
+                        document.querySelectorAll('input[name="apiKeyScopes"]'),
+                        function (input) { input.checked = false; }
+                    );
                     showApiKeySecret(result.name, result.secret);
                     await loadApiKeys();
                     showToast("API-Key erzeugt.");
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        }
+
+        var apiKeyScopeMode = el("apiKeyScopeMode");
+        if (apiKeyScopeMode) {
+            apiKeyScopeMode.addEventListener("change", function () {
+                syncApiKeyScopePicker("apiKeyScopeMode", "apiKeyScopePicker");
+            });
+            syncApiKeyScopePicker("apiKeyScopeMode", "apiKeyScopePicker");
+        }
+        var editApiKeyScopeMode = el("editApiKeyScopeMode");
+        if (editApiKeyScopeMode) {
+            editApiKeyScopeMode.addEventListener("change", function () {
+                syncApiKeyScopePicker("editApiKeyScopeMode", "editApiKeyScopePicker");
+            });
+        }
+        ["btnCloseApiKeyScopes", "btnCancelApiKeyScopes"].forEach(function (id) {
+            var button = el(id);
+            if (button) button.addEventListener("click", closeApiKeyScopes);
+        });
+        var apiKeyScopesForm = el("formApiKeyScopes");
+        if (apiKeyScopesForm) {
+            apiKeyScopesForm.addEventListener("submit", async function (event) {
+                event.preventDefault();
+                var name = state.editingApiKeyName;
+                if (!name) return;
+                try {
+                    var full = el("editApiKeyScopeMode").value === "full";
+                    var scopes = full ? null : selectedApiKeyScopes("editApiKeyScopes");
+                    if (!full && !scopes.length) {
+                        throw new Error("Bitte mindestens eine Capability auswählen oder Vollzugriff wählen.");
+                    }
+                    await fetchJSON("api/v1/api-keys/" + encodeURIComponent(name) + "/scopes", {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ scopes: scopes }),
+                    });
+                    closeApiKeyScopes();
+                    await loadApiKeys();
+                    showToast("API-Key-Scopes gespeichert.");
                 } catch (err) {
                     showToast(err.message, true);
                 }
@@ -804,7 +924,9 @@
             var action = button.getAttribute("data-key-action");
             var name = button.getAttribute("data-key-name");
             try {
-                if (action === "rotate") {
+                if (action === "scopes") {
+                    openApiKeyScopes(name);
+                } else if (action === "rotate") {
                     if (!window.confirm("Key '" + name + "' rotieren? Der alte Key wird sofort ungültig.")) return;
                     var rotated = await fetchJSON(
                         "api/v1/api-keys/" + encodeURIComponent(name),

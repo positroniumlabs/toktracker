@@ -83,10 +83,17 @@ class TestConfigApiKeyEntries(unittest.TestCase):
         self.assertEqual(cfg.primary_api_key, "legacy")
         self.assertTrue(cfg.has_api_key)
 
-    def test_list_has_priority_over_legacy_key(self):
+    def test_list_has_priority_but_legacy_key_remains_active(self):
         cfg = AppConfig(session_secret="s" * 40, api_key="legacy", api_keys_raw="bot:b1,monitor:b2")
-        self.assertEqual([entry.name for entry in cfg.api_key_entries], ["bot", "monitor"])
+        self.assertEqual(
+            [entry.name for entry in cfg.api_key_entries],
+            ["bot", "monitor", "configured"],
+        )
         self.assertEqual(cfg.primary_api_key, "b1")
+
+    def test_identical_list_and_legacy_secret_is_not_duplicated(self):
+        cfg = AppConfig(session_secret="s" * 40, api_key="same", api_keys_raw="bot:same")
+        self.assertEqual(cfg.api_key_entries, [ApiKeyEntry("bot", "same")])
 
     def test_session_secret_uses_primary_key(self):
         from_legacy = AppConfig(session_secret="", telegram_bot_token="123:abc", api_key="primary")
@@ -99,7 +106,7 @@ class TestConfigApiKeyEntries(unittest.TestCase):
         self.assertEqual(from_legacy.session_secret, from_list.session_secret)
 
     def test_public_summary_reports_key_count(self):
-        cfg = AppConfig(session_secret="s" * 40, api_keys_raw="a:k1,b:k2")
+        cfg = AppConfig(session_secret="s" * 40, api_key="", api_keys_raw="a:k1,b:k2")
         summary = cfg.public_summary()
         self.assertEqual(summary["api_key_count"], 2)
         self.assertIn("api_only", summary)

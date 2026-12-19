@@ -17,6 +17,7 @@ from shared.db._base import (  # noqa: F401
     _pool_lock,
     get_db,
     get_pool,
+    is_duplicate_entry_error,
     is_transient_db_error,
 )
 from shared.db.account_requests import (  # noqa: F401
@@ -63,6 +64,19 @@ from shared.db.analytics import (  # noqa: F401
     invalidate_overview_cache,
     save_analytics_snapshot,
 )
+from shared.db.api_keys import (  # noqa: F401
+    create_api_key,
+    delete_api_key,
+    get_api_key,
+    get_api_key_by_hash,
+    hash_api_key_secret,
+    list_api_keys,
+    normalize_scopes,
+    rotate_api_key,
+    set_api_key_enabled,
+    set_api_key_scopes,
+    touch_api_key_last_used,
+)
 from shared.db.battles import (  # noqa: F401
     get_battle_details,
     get_battle_stats,
@@ -106,6 +120,14 @@ from shared.db.donors import (  # noqa: F401
     invalidate_radar_cache,
     save_donor_crm,
     toggle_donor_vip,
+)
+from shared.db.errors import (  # noqa: F401
+    ApiKeyConflictError,
+    DbError,
+    InvalidStreamerIdError,
+    LeaseMismatchError,
+    SessionMismatchError,
+    StreamerNotFoundError,
 )
 from shared.db.gifts import (  # noqa: F401
     _record_gift_event_once,
@@ -172,6 +194,7 @@ from shared.db.settings import (  # noqa: F401
     get_telegram_access_mode,
     invalidate_settings_cache,
     mask_secret_settings,
+    remove_legacy_api_key,
     set_telegram_access_mode,
     transform_api_keys_entries,
     update_settings,
@@ -247,6 +270,26 @@ __all__ = [
     "get_db",
     "_get_period_cutoff",
     "is_transient_db_error",
+    "is_duplicate_entry_error",
+    # Scoped API-Key-Speicher (DB-Schicht, ohne HTTP-/Auth-Logik)
+    "hash_api_key_secret",
+    "normalize_scopes",
+    "create_api_key",
+    "list_api_keys",
+    "get_api_key",
+    "get_api_key_by_hash",
+    "set_api_key_scopes",
+    "set_api_key_enabled",
+    "rotate_api_key",
+    "touch_api_key_last_used",
+    "delete_api_key",
+    # Typisierte fachliche DB-Fehler (Mapping auf HTTP erfolgt in der API-Schicht)
+    "DbError",
+    "InvalidStreamerIdError",
+    "StreamerNotFoundError",
+    "SessionMismatchError",
+    "ApiKeyConflictError",
+    "LeaseMismatchError",
     "_cutoff_clause",
     "_redis_analytics_get",
     "_redis_analytics_set",
@@ -262,6 +305,7 @@ __all__ = [
     "get_settings",
     "update_settings",
     "mask_secret_settings",
+    "remove_legacy_api_key",
     "transform_api_keys_entries",
     "get_telegram_access_mode",
     "set_telegram_access_mode",
