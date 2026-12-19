@@ -8,7 +8,13 @@ import threading
 from datetime import datetime
 
 from shared.config import config
-from shared.db._base import DEFAULT_SETTINGS, MariaDBConnection, _open_connection, get_db
+from shared.db._base import (
+    DEFAULT_SETTINGS,
+    MariaDBConnection,
+    _open_connection,
+    get_db,
+    is_duplicate_entry_error,
+)
 
 logger = logging.getLogger("toktracker.schema")
 
@@ -83,6 +89,52 @@ def _drop_index(conn: MariaDBConnection, table: str, index_name: str) -> None:
         except Exception as exc:  # noqa: BLE001
             if not _ddl_error_is_duplicate(exc):
                 raise
+
+
+def _ensure_unique_index_with_dedup_hint(
+    conn: MariaDBConnection,
+    table: str,
+    index_name: str,
+    columns_sql: str,
+    dedup_script: str,
+) -> bool:
+    """Legt einen UNIQUE-Index für Bestandsinstallationen an (F-04/F-10).
+
+    Gibt es Bestandsduplikate (Fehler 1062), wird NIEMALS still etwas
+    gelöscht: Der Fehler wird protokolliert und auf das reproduzierbare
+    Migrationsskript (Dry-Run als Default, '--apply' zum Ausführen) verwiesen.
+    Rückgabe: True, wenn der Index existiert, sonst False.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt
+        FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?
+        """,
+        (config.mysql_database, table, index_name),
+    ).fetchone()
+    if row and int(row[0]) > 0:
+        return True
+    try:
+        conn.execute(f"CREATE UNIQUE INDEX {index_name} ON {table}({columns_sql})")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        if _ddl_error_is_duplicate(exc):
+            # Parallel-Start: Ein anderer Container hat den Index schon angelegt.
+            return True
+        if is_duplicate_entry_error(exc):
+            logger.error(
+                "UNIQUE-Index %s auf %s konnte nicht angelegt werden: Bestandsduplikate "
+                "vorhanden. Es wurde nichts gelöscht. Bitte zuerst ein Backup der Tabelle "
+                "erstellen (mysqldump) und den Bestand mit 'python %s' pruefen "
+                "(Dry-Run); die bereinigende Migration laeuft mit 'python %s --apply'.",
+                index_name,
+                table,
+                dedup_script,
+                dedup_script,
+            )
+            return False
+        raise
 
 
 def _ensure_datetime_column(
@@ -176,7 +228,12 @@ def _init_schema() -> None:
                 current_viewers INT DEFAULT 0,
                 last_error TEXT,
                 created_at VARCHAR(64) NOT NULL,
-                last_seen_at VARCHAR(64)
+                last_seen_at VARCHAR(64),
+                -- F-10 Fencing-Token: Owner-ID (Ingest-Instanz) der Lease.
+                -- NULL = kein Owner (Monolith/Bestand, unguarded). Guards
+                -- lesen die Spalte mit SELECT ... FOR UPDATE in derselben
+                -- Transaktion wie den Schreibcommit (shared/db/leases.py).
+                lease_owner VARCHAR(128) NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
@@ -192,6 +249,14 @@ def _init_schema() -> None:
                 peak_viewers INT DEFAULT 0,
                 last_fan_tickets BIGINT DEFAULT 0,
                 status VARCHAR(32) DEFAULT 'active',
+                -- F-10: genau eine aktive Session pro Streamer. Die generierte
+                -- Spalte ist nur bei status='active' befüllt (sonst NULL); der
+                -- Unique-Index erlaubt mehrere NULLs, aber max. eine aktive
+                -- Session je Streamer.
+                active_streamer_id BIGINT GENERATED ALWAYS AS (
+                    IF(status = 'active', streamer_id, NULL)
+                ) VIRTUAL,
+                UNIQUE KEY uq_stream_sessions_active (active_streamer_id),
                 CONSTRAINT fk_sessions_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
@@ -220,10 +285,12 @@ def _init_schema() -> None:
                 eur_net DECIMAL(14,4) NOT NULL,
                 usd_gross DECIMAL(14,4) NOT NULL,
                 eur_gross DECIMAL(14,4) NOT NULL,
+                battle_id BIGINT NULL,
                 source VARCHAR(64) DEFAULT 'tiktoklive',
                 created_at DATETIME NOT NULL,
                 CONSTRAINT fk_gifts_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE,
-                CONSTRAINT fk_gifts_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL
+                CONSTRAINT fk_gifts_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL,
+                KEY idx_gift_events_battle (battle_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
@@ -478,7 +545,9 @@ def _init_schema() -> None:
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 streamer_id BIGINT NOT NULL,
                 session_id BIGINT NULL,
-                battle_id VARCHAR(128) NOT NULL,
+                -- F-04: leere battle_id wird als NULL gespeichert (NULL erlaubt
+                -- mehrere Zeilen im Unique-Index; '' hätte kollidiert).
+                battle_id VARCHAR(128) NULL,
                 opponent_user_id VARCHAR(128) DEFAULT '',
                 opponent_username VARCHAR(191) DEFAULT '',
                 opponent_display_name VARCHAR(255) DEFAULT '',
@@ -500,9 +569,21 @@ def _init_schema() -> None:
                 eur_net DECIMAL(14,4) DEFAULT 0.0000,
                 usd_gross DECIMAL(14,4) DEFAULT 0.0000,
                 eur_gross DECIMAL(14,4) DEFAULT 0.0000,
+                -- D-03: Revenue-Snapshot bei Battle-Start, damit spaetere
+                -- Profiländerungen den Abschluss nicht rueckwirkend veraendern.
+                revenue_profile_id BIGINT NULL,
+                coin_price_usd DECIMAL(14,8) NULL,
+                creator_share_pct DECIMAL(6,4) NULL,
+                agency_share_pct DECIMAL(6,4) NULL,
+                payout_fee_pct DECIMAL(6,4) NULL,
+                tax_pct DECIMAL(6,4) NULL,
+                fx_rate DECIMAL(14,8) NULL,
                 status VARCHAR(32) DEFAULT 'active',
                 raw_data_json MEDIUMTEXT,
                 created_at DATETIME NOT NULL,
+                -- F-04: ein Battle pro (Streamer, battle_id); NULL-battle_id
+                -- Zeilen bleiben bewusst mehrfach erlaubt.
+                UNIQUE KEY uq_battles_streamer_battle (streamer_id, battle_id),
                 CONSTRAINT fk_battles_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE,
                 CONSTRAINT fk_battles_session FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -523,6 +604,37 @@ def _init_schema() -> None:
                 created_at VARCHAR(64) NOT NULL,
                 UNIQUE KEY uq_streamer_alert (streamer_id, chat_id),
                 CONSTRAINT fk_streamer_alerts_streamer FOREIGN KEY (streamer_id) REFERENCES streamers(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS live_alert_deliveries (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                alert_id BIGINT NOT NULL,
+                session_id BIGINT NOT NULL,
+                streamer_id BIGINT NOT NULL,
+                username VARCHAR(191) NOT NULL,
+                display_name VARCHAR(255) NOT NULL DEFAULT '',
+                avatar_url TEXT,
+                title VARCHAR(512) NOT NULL DEFAULT '',
+                room_id VARCHAR(128) NOT NULL DEFAULT '',
+                event_timestamp VARCHAR(64) NOT NULL,
+                status VARCHAR(16) NOT NULL DEFAULT 'pending',
+                attempts INT NOT NULL DEFAULT 0,
+                last_error VARCHAR(1024) NOT NULL DEFAULT '',
+                available_at DATETIME NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                sent_at DATETIME NULL,
+                UNIQUE KEY uq_live_alert_delivery (alert_id, session_id),
+                KEY idx_live_alert_delivery_pending
+                    (status, available_at, created_at, id),
+                KEY idx_live_alert_delivery_session (session_id),
+                CONSTRAINT fk_live_alert_delivery_alert
+                    FOREIGN KEY (alert_id) REFERENCES streamer_alerts(id) ON DELETE CASCADE,
+                CONSTRAINT fk_live_alert_delivery_session
+                    FOREIGN KEY (session_id) REFERENCES stream_sessions(id) ON DELETE CASCADE
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
         )
@@ -673,6 +785,8 @@ def _init_schema() -> None:
         _ensure_column(conn, "tiktok_battles", "streamer_rank", "INT DEFAULT 0")
 
         _ensure_column(conn, "streamers", "revenue_profile_id", "BIGINT NULL")
+        # F-10: Fencing-Token für Multi-Ingest-Betrieb (idempotent für Bestands-DBs).
+        _ensure_column(conn, "streamers", "lease_owner", "VARCHAR(128) NULL")
         _ensure_column(conn, "gift_events", "revenue_profile_id", "BIGINT NULL")
         _ensure_column(conn, "gift_events", "revenue_model", "VARCHAR(32) DEFAULT 'legacy'")
         _ensure_column(conn, "gift_events", "coin_price_usd", "DECIMAL(14,8) NULL")
@@ -741,6 +855,25 @@ def _init_schema() -> None:
             "usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high",
         )
         _ensure_index(conn, "streamer_alerts", "idx_streamer_alerts_chat", "chat_id")
+        _ensure_index(
+            conn,
+            "live_alert_deliveries",
+            "uq_live_alert_delivery",
+            "alert_id, session_id",
+            unique=True,
+        )
+        _ensure_index(
+            conn,
+            "live_alert_deliveries",
+            "idx_live_alert_delivery_pending",
+            "status, available_at, created_at, id",
+        )
+        _ensure_index(
+            conn,
+            "live_alert_deliveries",
+            "idx_live_alert_delivery_session",
+            "session_id",
+        )
         _drop_index(conn, "streamer_group_members", "idx_group_members_group")
         _ensure_index(conn, "streamer_group_members", "idx_group_members_streamer", "streamer_id")
         _drop_index(conn, "telegram_user_permissions", "idx_telegram_user_permissions_user")
@@ -760,6 +893,65 @@ def _init_schema() -> None:
         _ensure_index(conn, "api_calls", "idx_api_calls_endpoint", "endpoint")
         _ensure_index(conn, "api_calls", "idx_api_calls_external", "is_external, created_at")
         _ensure_index(conn, "api_calls", "idx_api_calls_status", "status_code")
+
+        # --- F-04/D-03/D-11/F-10: Nach migrations für Bestandsinstallationen ---
+        # D-03/D-11: stabile Battle-Zuordnung der Gifts.
+        _ensure_column(conn, "gift_events", "battle_id", "BIGINT NULL")
+        _ensure_index(conn, "gift_events", "idx_gift_events_battle", "battle_id")
+        # D-03: Revenue-Snapshot am Battle-Start.
+        _ensure_column(conn, "tiktok_battles", "revenue_profile_id", "BIGINT NULL")
+        _ensure_column(conn, "tiktok_battles", "coin_price_usd", "DECIMAL(14,8) NULL")
+        _ensure_column(conn, "tiktok_battles", "creator_share_pct", "DECIMAL(6,4) NULL")
+        _ensure_column(conn, "tiktok_battles", "agency_share_pct", "DECIMAL(6,4) NULL")
+        _ensure_column(conn, "tiktok_battles", "payout_fee_pct", "DECIMAL(6,4) NULL")
+        _ensure_column(conn, "tiktok_battles", "tax_pct", "DECIMAL(6,4) NULL")
+        _ensure_column(conn, "tiktok_battles", "fx_rate", "DECIMAL(14,8) NULL")
+
+        # F-04: battle_id nullable machen und leere IDs auf NULL normalisieren,
+        # damit der Unique-Index (streamer_id, battle_id) nicht an ''-Duplikaten
+        # scheitert. NULL ist im Unique-Index mehrfach erlaubt.
+        battle_id_col = conn.execute(
+            """
+            SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'tiktok_battles' AND COLUMN_NAME = 'battle_id'
+            """,
+            (config.mysql_database,),
+        ).fetchone()
+        if battle_id_col and str(battle_id_col[0]).upper() == "NO":
+            conn.execute(
+                "ALTER TABLE tiktok_battles MODIFY COLUMN battle_id VARCHAR(128) NULL"
+            )
+            logger.info("tiktok_battles.battle_id auf NULL migriert (F-04).")
+        normalized = conn.execute(
+            "UPDATE tiktok_battles SET battle_id = NULL WHERE battle_id = ''"
+        )
+        if int(normalized.rowcount or 0) > 0:
+            logger.info(
+                "tiktok_battles: %s leere battle_id-Werte auf NULL normalisiert (F-04).",
+                int(normalized.rowcount or 0),
+            )
+        _ensure_unique_index_with_dedup_hint(
+            conn,
+            "tiktok_battles",
+            "uq_battles_streamer_battle",
+            "streamer_id, battle_id",
+            "migrate_battles_dedup.py",
+        )
+
+        # F-10: genau eine aktive Session pro Streamer (generierte Spalte + Unique).
+        _ensure_column(
+            conn,
+            "stream_sessions",
+            "active_streamer_id",
+            "BIGINT GENERATED ALWAYS AS (IF(status = 'active', streamer_id, NULL)) VIRTUAL",
+        )
+        _ensure_unique_index_with_dedup_hint(
+            conn,
+            "stream_sessions",
+            "uq_stream_sessions_active",
+            "active_streamer_id",
+            "migrate_sessions_dedup.py",
+        )
 
         for tbl, col, nullable in (
             ("stream_sessions", "started_at", False),
@@ -827,6 +1019,17 @@ def init_db(force: bool = False) -> None:
                 val = row["acquired"] if isinstance(row, dict) else (row[0] if row else 0)
                 acquired = bool(int(val or 0) == 1)
 
+            # D-08: fail-closed. Ohne den Lock dürfen keine DDL/Migrationen
+            # laufen (parallele Container würden sonst gleichzeitig am Schema
+            # arbeiten); _db_initialized wird erst nach erfolgloser Initialisierung
+            # auf True gesetzt.
+            if not acquired:
+                raise RuntimeError(
+                    f"init_db: MariaDB-Lock '{lock_name}' konnte nicht acquired werden "
+                    "(Timeout nach 60s). Initialisierung abgebrochen, um parallele "
+                    "Schema-Migrationen zu verhindern. Bitte erneut versuchen."
+                )
+
             _init_schema()
 
             with get_db() as conn:
@@ -835,25 +1038,63 @@ def init_db(force: bool = False) -> None:
                         "INSERT IGNORE INTO settings (`key`, `value`) VALUES (?, ?)", (k, v)
                     )
 
-                # Initiale Admins/Whitelist-User aus der .env synchronisieren
+                # S-10: Env-Admins werden genau einmal initial provisioniert.
+                # Danach sind Revokes UND Löschungen autoritativ; weder init_db
+                # noch der Telegram-Access-Check reaktivieren sie still. Der
+                # explizite One-Shot 'env_admin_break_glass=1' reaktiviert oder
+                # provisioniert Env-IDs erneut und setzt sich selbst zurück.
                 now = datetime.now().isoformat(timespec="seconds")
-                for tg_id in config.env_allowed_telegram_ids:
-                    existing = conn.execute(
-                        "SELECT id FROM telegram_users WHERE telegram_id = ?", (tg_id,)
-                    ).fetchone()
-                    if existing:
-                        conn.execute(
-                            "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
-                            (existing["id"],),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
-                            VALUES (?, '', 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
-                            """,
-                            (tg_id, now, now),
-                        )
+                break_glass_row = conn.execute(
+                    "SELECT value FROM settings WHERE `key` = 'env_admin_break_glass'"
+                ).fetchone()
+                provisioned_row = conn.execute(
+                    "SELECT value FROM settings WHERE `key` = 'env_admin_provisioned'"
+                ).fetchone()
+                break_glass = bool(
+                    break_glass_row and str(break_glass_row["value"]).strip() == "1"
+                )
+                already_provisioned = bool(
+                    provisioned_row and str(provisioned_row["value"]).strip() == "1"
+                )
+                env_admin_ids = config.env_allowed_telegram_ids
+                provision_env_admins = bool(env_admin_ids) and (
+                    break_glass or not already_provisioned
+                )
+                if provision_env_admins:
+                    for tg_id in env_admin_ids:
+                        existing = conn.execute(
+                            "SELECT id FROM telegram_users WHERE telegram_id = ?", (tg_id,)
+                        ).fetchone()
+                        if existing:
+                            if break_glass:
+                                conn.execute(
+                                    "UPDATE telegram_users SET is_allowed = 1, role = 'admin' WHERE id = ?",
+                                    (existing["id"],),
+                                )
+                                logger.warning(
+                                    "BREAK-GLASS: Env-Admin %s wurde explizit reaktiviert "
+                                    "(env_admin_break_glass).", tg_id,
+                                )
+                        else:
+                            conn.execute(
+                                """
+                                INSERT INTO telegram_users (telegram_id, username, first_name, role, is_allowed, note, created_at, last_seen_at)
+                                VALUES (?, '', 'ENV Admin', 'admin', 1, 'Aus .env geladen', ?, ?)
+                                """,
+                                (tg_id, now, now),
+                            )
+                            if break_glass:
+                                logger.warning(
+                                    "BREAK-GLASS: Env-Admin %s wurde explizit neu provisioniert.",
+                                    tg_id,
+                                )
+                    conn.execute(
+                        "UPDATE settings SET value = '1' WHERE `key` = 'env_admin_provisioned'"
+                    )
+                if break_glass:
+                    conn.execute(
+                        "UPDATE settings SET value = '0' WHERE `key` = 'env_admin_break_glass'"
+                    )
 
                 # Username-only-Legacy-Zeilen koennen nicht mehr sicher einer
                 # Person zugeordnet werden. Sie werden fail-closed deaktiviert,

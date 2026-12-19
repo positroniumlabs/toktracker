@@ -18,12 +18,17 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
 
 
 from shared.db._base import _get_period_cutoff, get_db
+from shared.db.leases import assert_streamer_lease
 
 
-def batch_record_chat_messages(messages: List[Dict[str, Any]]) -> int:
+def batch_record_chat_messages(messages: List[Dict[str, Any]], lease_owner: Optional[str] = None) -> int:
     """
     Fügt einen Batch von Chatnachrichten mit einer einzigen Query performant ein.
     Wird vom StreamerWorker periodisch (alle 2s) aufgerufen.
+
+    F-10: Mit `lease_owner` läuft vor dem INSERT pro enthaltener streamer_id
+    der Fencing-Guard (SELECT ... FOR UPDATE) in derselben Transaktion; ohne
+    Owner (Bestand/App) bleibt der Pfad unguarded.
     """
     if not messages:
         return 0
@@ -61,6 +66,10 @@ def batch_record_chat_messages(messages: List[Dict[str, Any]]) -> int:
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     with get_db() as conn:
+        # F-10 Fencing-Guard vor dem ersten Schreibzugriff (gleiche Transaktion).
+        if lease_owner:
+            for sid in {int(r[0]) for r in rows}:
+                assert_streamer_lease(conn, sid, lease_owner)
         conn.executemany(sql, rows)
     return len(rows)
 

@@ -5,6 +5,13 @@ Bot-Korrektheits-Fixes, Loyalty-Snapshots, atomare Alerts-Upserts) inklusive
 der neuen Router `routers/alerts.py` und `routers/api_keys.py` sowie
 `shared/db/alerts.py`.
 
+> **Historische Baseline, keine aktuelle Coverage-Messung:** Die Prozentwerte
+> beziehen sich ausschließlich auf den Stand 2026-12-05. Beim Audit-Fix am
+> 2026-12-19 wurden zahlreiche Regressionstests ergänzt (finale Suite: 875
+> passed, 4 skipped, 550 Subtests), aber keine neue Coverage-Prozentmessung
+> durchgeführt. Die Zahlen unten dürfen nicht als aktuelle Abdeckung des
+> erweiterten Working Tree gelesen werden.
+
 ## Aufruf
 
 ```bash
@@ -25,7 +32,7 @@ pytest --cov=shared --cov=app --cov=routers \
 | `routers/api_keys.py` | 105 | 91 % | Schreib-Lock-/Mask-Pfade getestet |
 | `shared/permissions.py` | 133 | 84 % | Matrix + Overrides getestet |
 | `shared/api_deps.py` | 67 | 94 % | Session-Revocation-Refresh getestet |
-| `shared/auth_store.py` | 251 | 56 % | OTP-Zählpfade getestet, Rest-Handler offen |
+| `shared/auth_store.py` | 251 | 56 % | Stand 2026-12-05: OTP-Zählpfade getestet (OTP-/Telegram-Web-Login inzwischen entfernt), Rest-Handler offen |
 | `shared/db/analytics.py` | 587 | 87 % | Kernaggregate + Rollup-Gate getestet |
 | `shared/db/schema.py` | 175 | 84 % | DDL über Test-Bootstrap mit drin |
 | `shared/db/_base.py` | 158 | 77 % | Cutoff-/Paramstyle-Pfade getestet |

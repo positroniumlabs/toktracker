@@ -20,7 +20,9 @@ import ast
 import pathlib
 import unittest
 
-APP_PATH = pathlib.Path(__file__).resolve().parents[1] / "app.py"
+ROOT_PATH = pathlib.Path(__file__).resolve().parents[1]
+APP_PATH = ROOT_PATH / "app.py"
+ROUTER_PATHS = sorted((ROOT_PATH / "routers").glob("*.py"))
 
 DB_MODULES = {"database", "shared.database", "shared.db"}
 
@@ -31,14 +33,16 @@ ALLOWED_ASYNC_DB_ACCESS = {
     "access_gate_middleware": "Middleware, kein Endpunkt",
 }
 
-# ``init_db`` ist nach dem ersten Aufruf ein No-op und daher unkritisch.
-IGNORED_FUNCTIONS = {"init_db"}
+# Keine fachlichen Ausnahmen: auch init_db kann beim Cold Start DDL/Locks ausführen.
+IGNORED_FUNCTIONS: set[str] = set()
 
 
 def _db_function_names(tree: ast.Module) -> set[str]:
     names: set[str] = set()
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module in DB_MODULES:
+        if isinstance(node, ast.ImportFrom) and node.module and (
+            node.module in DB_MODULES or node.module.startswith("shared.db.")
+        ):
             for alias in node.names:
                 names.add(alias.asname or alias.name)
     return names
@@ -112,6 +116,21 @@ class TestAsyncDbGuard(unittest.TestCase):
             "(Threadpool) oder in 'asyncio.to_thread' kapseln:\n- " + "\n- ".join(offenders),
         )
 
+    def test_async_router_endpoints_do_not_touch_db_directly(self):
+        offenders: list[str] = []
+        for path in ROUTER_PATHS:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            db_names = _db_function_names(tree)
+            for node in tree.body:
+                if not isinstance(node, ast.AsyncFunctionDef):
+                    continue
+                findings = _blocking_db_usage(node, db_names)
+                if findings:
+                    offenders.append(
+                        f"{path.name}:{node.name}() – " + ", ".join(findings)
+                    )
+        self.assertEqual(offenders, [])
+
 
 class TestGuardLogic(unittest.TestCase):
     """Prüft den Detektor selbst, damit der Guard nicht still leerläuft."""
@@ -148,6 +167,21 @@ def sync_is_fine():
         self.assertTrue(found["broken_context"])
         self.assertEqual(found["wrapped"], [])
         self.assertNotIn("sync_is_fine", found)
+
+    def test_init_db_is_checked_and_to_thread_is_allowed(self):
+        found = self._detect(
+            """
+from shared.db import init_db
+
+async def broken_init():
+    init_db()
+
+async def wrapped_init():
+    await asyncio.to_thread(init_db)
+"""
+        )
+        self.assertTrue(found["broken_init"])
+        self.assertEqual(found["wrapped_init"], [])
 
 
 if __name__ == "__main__":

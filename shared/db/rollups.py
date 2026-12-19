@@ -4,11 +4,24 @@ Aufbau und Pflege der voraggregierten Gift-Rollup-Tabellen.
 Die Rollups werden im normalen Schreibpfad (`record_gift_event`) inkrementell
 aktualisiert. Ein vollständiger Neuaufbau ist nur für historische Daten
 (Backfill) oder nach dem Löschen von Demo-/Streamer-Daten nötig.
+
+Perioden-Semantik (F-03): Alle Perioden folgen einem einzigen exakten
+rollierenden Cutoff aus `_get_period_cutoff()` (24h/7d/30d = jetzt minus
+Dauer; today = Mitternacht; all = kein Cutoff). Die Perioden-Caches
+(`gift_sender_top`/`gift_period_stats`) werden deshalb aus den Rohdaten
+(`gift_events`) mit exakt demselben Cutoff neu aufgebaut, den auch der
+Raw-Analytics-Pfad verwendet – nicht mehr aus Tages-Rollups mit
+`CURDATE()`-Filtern, die den Cutoff auf Kalendertage gerundet haben.
+
+Atomarität (D-02): Full-Rebuilds laufen als DELETE + INSERT innerhalb EINER
+Transaktion (kein TRUNCATE, das in MariaDB implizit committet). Leser sehen
+dank MVCC bis zum Commit den alten, konsistenten Stand; ein Fehler rollt
+alles zurück.
 """
 
 from typing import Any
 
-from shared.db._base import get_db
+from shared.db._base import _get_period_cutoff, get_db
 from shared.db.settings import update_settings
 
 _MONEY_SUMS = """
@@ -42,17 +55,20 @@ _ROLLUP_TABLES = (
     "gift_session",
 )
 
-_PERIOD_FILTERS = (
-    ("7d", "WHERE day >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)"),
-    ("30d", "WHERE day >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)"),
-    ("all", ""),
-)
+# Perioden für die globalen Caches. "all" hat keinen Cutoff; 7d/30d nutzen den
+# exakten rollierenden Zeitstempel (F-03).
+_PERIOD_CACHE_PERIODS = ("7d", "30d", "all")
 
 
 def _rebuild_with_connection(conn: Any, full: bool = True) -> None:
+    """Baut die Rollup-Tabellen auf der gegebenen Connection (Transaktion) neu auf.
+
+    ``full=True`` leert die Tabellen mit DELETE (nicht TRUNCATE), damit der
+    gesamte Rebuild in der Transaktion des Aufrufers atomar bleibt (D-02).
+    """
     if full:
         for table in _ROLLUP_TABLES:
-            conn.execute(f"TRUNCATE TABLE {table}")
+            conn.execute(f"DELETE FROM {table}")
 
     conn.execute(
         f"""
@@ -126,56 +142,75 @@ def _rebuild_with_connection(conn: Any, full: bool = True) -> None:
     )
 
 
+def _rebuild_period_caches_with_connection(conn: Any) -> None:
+    """Baut die periodenweiten Top-Sender- und KPI-Caches auf gegebener Connection neu auf.
+
+    Die Caches werden aus `gift_events` mit dem exakten rollierenden Cutoff der
+    jeweiligen Periode aufgebaut (F-03) – deckungsgleich mit dem Raw-Pfad.
+    DELETE+INSERT läuft in der Transaktion des Aufrufers (D-02).
+    """
+    conn.execute("DELETE FROM gift_sender_top")
+    conn.execute("DELETE FROM gift_period_stats")
+    for period in _PERIOD_CACHE_PERIODS:
+        cutoff = _get_period_cutoff(period)
+        params: tuple = (period,)
+        where_sql = ""
+        if cutoff:
+            where_sql = "WHERE created_at >= ?"
+            params = (period, cutoff)
+        conn.execute(
+            f"""
+            INSERT INTO gift_sender_top (
+                period, sender_username, events_count, gifts_sent, total_coins,
+                usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high,
+                sender_nickname, is_super_fan, updated_at
+            )
+            SELECT ?, sender_username,
+                   COUNT(*), SUM(repeat_count), SUM(total_coins),
+                   COALESCE(SUM(usd_net), 0), COALESCE(SUM(eur_net), 0),
+                   COALESCE(SUM(COALESCE(usd_net_low, usd_net)), 0),
+                   COALESCE(SUM(COALESCE(usd_net_high, usd_net)), 0),
+                   COALESCE(SUM(COALESCE(eur_net_low, eur_net)), 0),
+                   COALESCE(SUM(COALESCE(eur_net_high, eur_net)), 0),
+                   COALESCE(MAX(sender_nickname), ''), MAX(is_super_fan), NOW()
+            FROM gift_events
+            {where_sql}
+            GROUP BY sender_username
+            """,
+            params,
+        )
+        conn.execute(
+            f"""
+            INSERT INTO gift_period_stats (period, unique_gifters, updated_at)
+            SELECT ?, COUNT(DISTINCT sender_username), NOW()
+            FROM gift_events
+            {where_sql}
+            """,
+            params,
+        )
+
+
 def rebuild_period_caches() -> None:
     """
-    Baut die periodenweiten Top-Sender- und KPI-Caches neu auf.
+    Baut die periodenweiten Top-Sender- und KPI-Caches neu auf (eigene Transaktion).
 
     Diese kleinen Tabellen machen die Top-Gifter- und Unique-Gifter-Abfragen
     für die Gesamtansicht (<100 ms) unabhängig von der Anzahl der Sender-Tage.
-
-    atomarität: DELETE+INSERT statt TRUNCATE — TRUNCATE committet in MariaDB
-    implizit und ließ bei einem Absturz mittendrin halbgefüllte Caches mit
-    aktivem Rollup-Gate zurück. Ein fehlgeschlagener Rebuild rollt jetzt
-    komplett zurück; Leser sehen bis zum Commit den alten Stand (MVCC).
     """
     with get_db() as conn:
-        conn.execute("DELETE FROM gift_sender_top")
-        conn.execute("DELETE FROM gift_period_stats")
-        for period, where_sql in _PERIOD_FILTERS:
-            conn.execute(
-                f"""
-                INSERT INTO gift_sender_top (
-                    period, sender_username, events_count, gifts_sent, total_coins,
-                    usd_net, eur_net, usd_net_low, usd_net_high, eur_net_low, eur_net_high,
-                    sender_nickname, is_super_fan, updated_at
-                )
-                SELECT ?, sender_username,
-                       SUM(events_count), SUM(gifts_sent), SUM(total_coins),
-                       COALESCE(SUM(usd_net), 0), COALESCE(SUM(eur_net), 0),
-                       COALESCE(SUM(usd_net_low), 0), COALESCE(SUM(usd_net_high), 0),
-                       COALESCE(SUM(eur_net_low), 0), COALESCE(SUM(eur_net_high), 0),
-                       COALESCE(MAX(sender_nickname), ''), MAX(is_super_fan), NOW()
-                FROM gift_daily_sender
-                {where_sql}
-                GROUP BY sender_username
-                """,
-                (period,),
-            )
-            conn.execute(
-                f"""
-                INSERT INTO gift_period_stats (period, unique_gifters, updated_at)
-                SELECT ?, COUNT(DISTINCT sender_username), NOW()
-                FROM gift_daily_sender
-                {where_sql}
-                """,
-                (period,),
-            )
+        _rebuild_period_caches_with_connection(conn)
 
 
 def rebuild_gift_rollups(activate: bool = True) -> None:
-    """Baut alle Rollup-Tabellen aus `gift_events` neu auf (idempotent)."""
+    """Baut alle Rollup-Tabellen inkl. Perioden-Caches aus `gift_events` neu auf.
+
+    Rollups und Perioden-Caches werden in EINER Transaktion ersetzt (D-02),
+    damit nach Migrationen/Rebuilds keine abhängigen Caches auf altem Stand
+    stehen bleiben (F-03). Das Rollup-Gate wird erst nach erfolgreichem
+    Commit aktiviert.
+    """
     with get_db() as conn:
         _rebuild_with_connection(conn, full=True)
-    rebuild_period_caches()
+        _rebuild_period_caches_with_connection(conn)
     if activate:
         update_settings({"gift_rollups_ready": "1"})

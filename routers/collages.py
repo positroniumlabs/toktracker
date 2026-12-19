@@ -25,7 +25,7 @@ from shared.database import (
     get_streamer_group,
     resolve_streamer_group,
 )
-from shared.permissions import PERM_ANALYTICS_VIEW
+from shared.permissions import PERM_REPORTS_SEND
 from shared.schemas import CollageRenderRequest
 from shared.streamer_grid import build_streamer_grid
 from shared.widget_chart import normalize_metric, normalize_period
@@ -107,12 +107,12 @@ def _resolve_sql_tiles(sql_text: str, max_tiles: int) -> Tuple[List[CollageTile]
 @router.post(
     "/api/collages/render",
     tags=["Analytics"],
-    dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))],
+    dependencies=[Depends(require_permission(PERM_REPORTS_SEND))],
 )
 @router.post(
     "/api/v1/collages/render",
     tags=["Analytics"],
-    dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))],
+    dependencies=[Depends(require_permission(PERM_REPORTS_SEND))],
 )
 def api_render_collage(payload: CollageRenderRequest):
     """Rendert eine Chart-Kollage oder ein Streamer-Grid als PNG für das Admin-Panel."""

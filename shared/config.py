@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 import secrets
@@ -16,6 +15,7 @@ logger = logging.getLogger("toktracker.config")
 # Projekt-Wurzelverzeichnis (/app bzw. Repo-Root)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT_ROOT = BASE_DIR
+MAX_TRUSTED_PROXY_HOPS = 10
 ENV_PATH = os.path.join(BASE_DIR, ".env")
 
 # Lädt lokal die .env-Datei (sofern vorhanden).
@@ -127,10 +127,14 @@ class AppConfig:
     # Öffentliche Infoseite unter "/". Wenn deaktiviert, zeigt "/" wieder das
     # öffentliche Live-Panel (und unterliegt dann der Zugriffssperre).
     landing_page_enabled: bool = _env_bool("LANDING_PAGE_ENABLED", True)
+    # Demo-Inhalte werden niemals implizit in eine leere Produktiv-DB geschrieben.
+    demo_mode: bool = _env_bool("DEMO_MODE", False)
 
     # Sicherheits-Härtung (WP 1): Cookie-Flags, Proxy-Vertrauen, API-Doku, API-Key per Query
     session_cookie_secure: str = os.getenv("SESSION_COOKIE_SECURE", "auto").strip().lower()
     trust_proxy_headers: bool = _env_bool("TRUST_PROXY_HEADERS", False)
+    # Anzahl vertrauenswürdiger Proxys; XFF wird von rechts nach links ausgewertet.
+    trusted_proxy_hops: int = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
     # Fail-closed: Keys in URLs landen in Proxy-/Access-Logs, Browser-Historie
     # und Referrern. Header (X-API-Key) ist der Standardweg; Query-Keys sind
     # bewusster Opt-in.
@@ -197,6 +201,9 @@ class AppConfig:
         os.getenv("TIKTOK_POLL_MIN_INTERVAL_SECONDS", "120")
     )
     tiktok_gift_cache_ttl: int = int(os.getenv("TIKTOK_GIFT_CACHE_TTL_SECONDS", "21600"))
+    tiktok_gift_fallback_window_seconds: int = int(
+        os.getenv("TIKTOK_GIFT_FALLBACK_WINDOW_SECONDS", "10")
+    )
     tiktok_session_grace: int = int(os.getenv("TIKTOK_SESSION_GRACE_SECONDS", "90"))
 
     # Live-Alerts: Mindest-Offline-Zeit, bevor ein neuer Stream als Alert gilt.
@@ -204,6 +211,7 @@ class AppConfig:
     live_alert_min_offline_minutes: int = int(
         os.getenv("LIVE_ALERT_MIN_OFFLINE_MINUTES", "5")
     )
+    stream_link_ttl_seconds: int = int(os.getenv("STREAM_LINK_TTL_SECONDS", "21600"))
 
     # Telegram Bot Konfiguration & Zugriffskontrolle
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -259,6 +267,11 @@ class AppConfig:
         self.analytics_stale_ttl_seconds = max(0, self.analytics_stale_ttl_seconds)
         self.api_calls_retention_days = max(0, self.api_calls_retention_days)
         self.chat_retention_days = max(0, self.chat_retention_days)
+        self.trusted_proxy_hops = max(1, min(MAX_TRUSTED_PROXY_HOPS, self.trusted_proxy_hops))
+        self.stream_link_ttl_seconds = max(60, self.stream_link_ttl_seconds)
+        self.tiktok_gift_fallback_window_seconds = max(
+            1, min(60, self.tiktok_gift_fallback_window_seconds)
+        )
 
         if self.database_url.lower().startswith(("mysql://", "mysql+pymysql://", "mariadb://")):
             parsed = urlparse(self.database_url)
@@ -298,13 +311,7 @@ class AppConfig:
         )
 
     def _init_session_secret(self) -> None:
-        """
-        Härtet die Session-Signierung:
-        1. Explizit gesetztes SESSION_SECRET wird validiert (min. 32 Zeichen).
-        2. Ohne SESSION_SECRET, aber mit Bot-Token und API-Key: deterministische Ableitung
-           (bisheriges Verhalten, damit Sessions Neustarts überleben) + Warnung.
-        3. Sonst: zufälliges Secret zur Laufzeit (sicher, aber Sessions überleben keinen Neustart).
-        """
+        """Verwendet ausschließlich ein explizites oder zufälliges ephemeres Secret."""
         if self.session_secret:
             if len(self.session_secret) < 32:
                 raise ValueError(
@@ -314,21 +321,14 @@ class AppConfig:
             self.session_secret_source = "env"
             return
 
-        if self.telegram_bot_token and self.primary_api_key:
-            seed = f"toktracker-session-{self.telegram_bot_token}-{self.primary_api_key}-{BASE_DIR}"
-            self.session_secret = hashlib.sha256(seed.encode("utf-8")).hexdigest()
-            self.session_secret_source = "derived"
-            logger.warning(
-                "SESSION_SECRET nicht gesetzt – Secret wird aus TELEGRAM_BOT_TOKEN + TIKTOK_API_KEY abgeleitet. "
-                "Bitte ein eigenes SESSION_SECRET (32+ Zeichen) in der .env setzen."
-            )
-            return
-
+        # Niemals aus Bot-Token, API-Keys oder Pfaden ableiten: Diese Werte sind
+        # nicht zwingend geheim und würden Session-Cookies reproduzierbar machen.
         self.session_secret = secrets.token_hex(32)
         self.session_secret_source = "ephemeral"
         logger.warning(
-            "SESSION_SECRET nicht gesetzt und keine Ableitungsquelle vorhanden – es wird ein zufälliges "
-            "Laufzeit-Secret erzeugt. Alle Admin-Sessions werden bei jedem Neustart ungültig!"
+            "SESSION_SECRET nicht gesetzt – ein zufälliges Laufzeit-Secret wird verwendet. "
+            "Alle Sessions werden bei einem Neustart ungültig. Für Produktion ein eigenes "
+            "SESSION_SECRET mit mindestens 32 Zeichen setzen."
         )
 
     @property
@@ -429,6 +429,7 @@ class AppConfig:
             "sign_api_key_masked": _mask_secret(self.tiktok_sign_api_key),
             "access_gate": self.access_gate,
             "landing_page_enabled": self.landing_page_enabled,
+            "demo_mode": self.demo_mode,
             "api_only": self.api_only,
             "has_api_key_protection": self.has_api_key,
             "api_key_count": len(self.api_key_entries),
@@ -439,6 +440,8 @@ class AppConfig:
             "session_secret_source": self.session_secret_source,
             "session_cookie_secure": self.session_cookie_secure,
             "trust_proxy_headers": self.trust_proxy_headers,
+            "trusted_proxy_hops": self.trusted_proxy_hops,
+            "stream_link_ttl_seconds": self.stream_link_ttl_seconds,
             "has_web_proxy": bool(self.tiktok_web_proxy),
             "has_ws_proxy": bool(self.effective_ws_proxy),
             "ws_proxy_source": (

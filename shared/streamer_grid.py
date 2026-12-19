@@ -23,6 +23,7 @@ from io import BytesIO
 from typing import Any, Dict, List, Sequence, Tuple
 
 from shared.chart_image import ChartImageError, _font
+from shared.revenue import round_half_up
 from shared.widget_chart import (
     METRIC_LABELS,
     PERIOD_LABELS,
@@ -123,7 +124,7 @@ def _fingerprint(
                     bool(row.get("is_live")),
                     int(row.get("current_viewers") or 0),
                     int(row.get("total_coins") or 0),
-                    round(float(row.get("eur_net") or 0.0), 4),
+                    round_half_up(float(row.get("eur_net") or 0.0), 4),
                     int(row.get("gift_events_count") or 0),
                     int(row.get("stream_minutes") or 0),
                 ]

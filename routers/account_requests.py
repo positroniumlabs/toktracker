@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from shared.api_deps import require_permission
 from shared.bot_client import bot_client as telegram_bot_service
+from shared.client_ip import get_client_ip
 from shared.config import config
 from shared.database import (
     activate_account_setup,
@@ -44,14 +45,6 @@ router = APIRouter()
 _BOT_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{5,32}$")
 _PUBLIC_RATE_WINDOW = 3600
 _SETUP_RATE_WINDOW = 900
-
-
-def _client_ip(request: Request) -> str:
-    if config.trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for") or ""
-        if forwarded.strip():
-            return forwarded.split(",", 1)[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 async def _enforce_rate_limit(
@@ -201,7 +194,7 @@ async def api_create_account_request(
     await _enforce_rate_limit(
         request,
         "account_request_ip",
-        _client_ip(request),
+        get_client_ip(request),
         5,
         _PUBLIC_RATE_WINDOW,
     )
@@ -250,7 +243,7 @@ async def api_activate_account_setup(
     await _enforce_rate_limit(
         request,
         "account_setup_ip",
-        _client_ip(request),
+        get_client_ip(request),
         10,
         _SETUP_RATE_WINDOW,
     )
@@ -277,7 +270,7 @@ async def api_activate_account_setup(
         logger.warning("Kontoaktivierung fehlgeschlagen: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Die Aktivierung ist vorübergehend nicht verfügbar.") from exc
 
-    await reset_rate_limit("account_setup_ip", _client_ip(request))
+    await reset_rate_limit("account_setup_ip", get_client_ip(request))
     await reset_rate_limit("account_setup_token", token_identifier)
     _no_store(response)
     return {

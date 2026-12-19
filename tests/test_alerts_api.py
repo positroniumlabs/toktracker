@@ -110,9 +110,10 @@ class TestAlertsApi(unittest.IsolatedAsyncioTestCase):
         res = await self.client.get("/api/alerts")
         self.assertEqual(res.status_code, 401)
 
-        # Moderator darf lesen, aber nicht schreiben.
+        # Chat-IDs und Abo-Ziele sind streamer-Verwaltungsdaten: Der Moderator
+        # hat analytics.view, aber weder Lese- noch Schreibzugriff darauf.
         res = await self.client.get("/api/alerts", headers=self.moderator_headers)
-        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.status_code, 403)
 
         res = await self.client.post(
             "/api/alerts",

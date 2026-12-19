@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from shared.api_deps import require_permission
@@ -24,7 +24,7 @@ from shared.database import (
     list_streamer_alert_subscriptions,
     remove_streamer_alert,
 )
-from shared.permissions import PERM_ANALYTICS_VIEW, PERM_STREAMERS_MANAGE
+from shared.permissions import PERM_STREAMERS_MANAGE
 from shared.schemas import StreamerAlertCreateRequest
 from shared.stream_links import build_m3u_playlist, verify_stream_token
 
@@ -45,13 +45,13 @@ def _resolve_streamer(streamer_id: Optional[int], username: Optional[str]) -> Di
     "/api/alerts",
     tags=["Streamer Alerts"],
     summary="Listet Live-Alert-Abos (optional nach Streamer oder Chat gefiltert)",
-    dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))],
+    dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))],
 )
 @router.get(
     "/api/v1/alerts",
     tags=["Streamer Alerts"],
     summary="Listet Live-Alert-Abos (optional nach Streamer oder Chat gefiltert)",
-    dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))],
+    dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))],
 )
 def api_list_streamer_alerts(
     streamer_id: Optional[int] = Query(None, description="Nur Abos dieses Streamers"),
@@ -172,10 +172,11 @@ def go_live_redirect(
 async def go_stream_m3u(
     session_id: int,
     fmt: str = Query("all", description="Format: all, hls oder flv"),
-    token: str = Query("", description="HMAC-Signatur für den öffentlichen Abruf"),
+    token: str = Query("", description="Ablaufende HMAC-Signatur für Mediaplayer"),
+    x_stream_token: Optional[str] = Header(default=None, alias="X-Stream-Token"),
 ) -> Response:
-    """Liefert eine .m3u-Playlist für VLC/Mediaplayer aus den gecachten Session-Stream-URLs."""
-    if not verify_stream_token(session_id, token):
+    """Liefert eine .m3u-Playlist; Clients können das Token auch per Header senden."""
+    if not verify_stream_token(session_id, x_stream_token or token):
         raise HTTPException(status_code=403, detail="Ungültiges Stream-Token.")
 
     raw = await get_bus().get_kv(f"{PREFIX_ALERT_STREAMS}{int(session_id)}")
@@ -207,6 +208,7 @@ async def go_stream_m3u(
         headers={
             "Content-Disposition": f'inline; filename="live-{safe_filename}.m3u"',
             "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
             "X-Robots-Tag": "noindex",
         },
     )

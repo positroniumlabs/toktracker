@@ -7,6 +7,13 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from schemas import TelegramUserPermissionRequest, TelegramUserPermissionsUpdateRequest
+from shared.access_policy import (
+    AccessPolicyError,
+    assert_can_change_account,
+    assert_can_delegate_permissions,
+    assert_can_manage_target,
+    assert_not_self,
+)
 from shared.api_deps import require_permission
 from shared.database import (
     delete_telegram_user,
@@ -21,16 +28,11 @@ from shared.database import (
 )
 from shared.permissions import (
     ALL_PERMISSIONS,
-    PERM_API_KEYS_MANAGE,
-    PERM_SETTINGS_MANAGE,
-    PERM_SYSTEM_MANAGE,
     PERM_USERS_MANAGE,
     PERMISSION_LABELS,
-    ROLE_ADMIN,
     ROLE_PERMISSIONS,
     normalize_role,
     resolve_permissions,
-    role_priority,
     session_permissions,
 )
 
@@ -73,18 +75,21 @@ def api_upsert_telegram_user(
 ):
     init_db()
     target_row = get_telegram_user_by_identifier(payload.identifier)
-    if target_row is not None:
-        actor_record_id = _session_user_id(session_payload)
-        if actor_record_id is not None and int(target_row["id"]) == actor_record_id:
-            role_changed = normalize_role(payload.role) != normalize_role(target_row.get("role"))
-            status_changed = int(payload.is_allowed) != int(target_row.get("is_allowed") or 0)
-            if role_changed or status_changed:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Eigene Rolle oder Status können nicht geändert werden. Bitte einen anderen Admin verwenden.",
-                )
-        _assert_can_manage_target(session_payload, target_row)
-    _assert_can_grant_role(session_payload, payload.role)
+    try:
+        # Selbstbezug bewusst nur über die Record-ID: Lokale Web-Konten
+        # dürfen nicht mit einem Telegram-Konto verwechselt werden
+        # (siehe _session_user_id).
+        assert_can_change_account(
+            actor_role=session_payload.get("role"),
+            actor_record_id=_session_user_id(session_payload),
+            actor_telegram_id=None,
+            target_row=target_row,
+            target_telegram_id=None,
+            requested_role=payload.role,
+            requested_is_allowed=payload.is_allowed,
+        )
+    except AccessPolicyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     try:
         user_row = upsert_telegram_user_permission(
             identifier=payload.identifier,
@@ -96,14 +101,6 @@ def api_upsert_telegram_user(
         return {"ok": True, "user": user_row, "access_mode": get_telegram_access_mode()}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-_CRITICAL_PERMISSIONS = frozenset({
-    PERM_USERS_MANAGE,
-    PERM_SETTINGS_MANAGE,
-    PERM_SYSTEM_MANAGE,
-    PERM_API_KEYS_MANAGE,
-})
 
 
 def _permission_definitions() -> List[Dict[str, str]]:
@@ -157,38 +154,6 @@ def _session_user_id(payload: Optional[Dict[str, Any]]) -> Optional[int]:
         return None
 
 
-def _assert_can_manage_target(session_payload: Dict[str, Any], target_row: Dict[str, Any]) -> None:
-    """Admin-Ziel- und Rollenhierarchie-Guard für ein bestehendes Zielkonto."""
-    actor_role = normalize_role(session_payload.get("role"))
-    target_role = normalize_role(target_row.get("role"))
-    if target_role == ROLE_ADMIN and actor_role != ROLE_ADMIN:
-        raise HTTPException(
-            status_code=403,
-            detail="Administratoren dürfen nur Administratoren verwalten.",
-        )
-    if role_priority(target_role) > role_priority(actor_role):
-        raise HTTPException(
-            status_code=403,
-            detail="Konten mit einer höheren Rolle können nicht verwaltet werden.",
-        )
-
-
-def _assert_can_grant_role(session_payload: Dict[str, Any], requested_role: str) -> None:
-    """Rollenhierarchie beim Vergeben: nur Admins vergeben admin, niemand eine höhere Rolle als die eigene."""
-    actor_role = normalize_role(session_payload.get("role"))
-    clean_requested = normalize_role(requested_role)
-    if clean_requested == ROLE_ADMIN and actor_role != ROLE_ADMIN:
-        raise HTTPException(
-            status_code=403,
-            detail="Die Administrator-Rolle darf nur von Administratoren vergeben werden.",
-        )
-    if role_priority(clean_requested) > role_priority(actor_role):
-        raise HTTPException(
-            status_code=403,
-            detail="Es kann keine Rolle vergeben werden, die höher ist als die eigene.",
-        )
-
-
 @router.get(
     "/api/telegram/users/{record_id}/permissions",
     tags=["Telegram Bot API"],
@@ -229,27 +194,22 @@ def api_update_telegram_user_permissions(
     if not user_row:
         raise HTTPException(status_code=404, detail="Telegram-Nutzer nicht gefunden.")
 
-    if _session_user_id(session_payload) == record_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Eigene Rechte können nicht geändert werden. Bitte einen anderen Admin verwenden.",
+    try:
+        assert_not_self(
+            actor_record_id=_session_user_id(session_payload),
+            actor_telegram_id=None,
+            target_record_id=record_id,
+            target_telegram_id=None,
+            message="Eigene Rechte können nicht geändert werden. Bitte einen anderen Admin verwenden.",
         )
-
-    _assert_can_manage_target(session_payload, user_row)
-
-    requested = set(payload.grants) | set(payload.denies)
-    actor_permissions = session_permissions(session_payload)
-    if not requested.issubset(actor_permissions):
-        raise HTTPException(
-            status_code=403,
-            detail="Es können nur Rechte vergeben oder entzogen werden, die das eigene Konto besitzt.",
+        assert_can_manage_target(session_payload.get("role"), user_row.get("role"))
+        assert_can_delegate_permissions(
+            session_payload.get("role"),
+            session_permissions(session_payload),
+            set(payload.grants) | set(payload.denies),
         )
-
-    if requested & _CRITICAL_PERMISSIONS and normalize_role(session_payload.get("role")) != ROLE_ADMIN:
-        raise HTTPException(
-            status_code=403,
-            detail="Kritische Rechte dürfen nur Administratoren vergeben oder entziehen.",
-        )
+    except AccessPolicyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     try:
         replace_telegram_user_permissions(
@@ -286,14 +246,17 @@ def api_delete_telegram_user(
     if not user_row:
         raise HTTPException(status_code=404, detail="Telegram-Nutzer nicht gefunden.")
 
-    actor_record_id = _session_user_id(session_payload)
-    if actor_record_id is not None and actor_record_id == record_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Das eigene Konto kann nicht gelöscht werden. Bitte einen anderen Admin verwenden.",
+    try:
+        assert_not_self(
+            actor_record_id=_session_user_id(session_payload),
+            actor_telegram_id=None,
+            target_record_id=record_id,
+            target_telegram_id=None,
+            message="Das eigene Konto kann nicht gelöscht werden. Bitte einen anderen Admin verwenden.",
         )
-
-    _assert_can_manage_target(session_payload, user_row)
+        assert_can_manage_target(session_payload.get("role"), user_row.get("role"))
+    except AccessPolicyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     deleted = delete_telegram_user(record_id)
     if not deleted:

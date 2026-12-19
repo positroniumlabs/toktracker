@@ -48,6 +48,7 @@ from database import (
     add_streamer_alert,
     build_streamer_bot_report,
     check_telegram_user_access,
+    enqueue_live_alert_deliveries,
     get_active_stream_session,
     get_all_streamers_summary,
     get_dashboard_overview,
@@ -63,10 +64,15 @@ from database import (
     get_streamer_by_id_or_username,
     get_streamer_group,
     get_telegram_access_mode,
+    get_telegram_user_by_identifier,
+    list_pending_live_alert_deliveries,
     list_streamer_alert_subscriptions,
     list_streamer_groups,
     list_streamers_for_picker,
     list_telegram_users,
+    mark_live_alert_delivery_failed,
+    mark_live_alert_delivery_sent,
+    mark_live_alert_delivery_skipped,
     mark_streamer_alert_notified,
     remove_streamer_alert,
     resolve_streamer_group,
@@ -78,6 +84,7 @@ from database import (
     verify_telegram_identity,
 )
 from shared import bot_format as bf
+from shared.access_policy import AccessPolicyError, assert_can_change_account
 from shared.bot_format import BRAND as BOT_BRAND
 from shared.bus import get_bus
 from shared.chart_collage import (
@@ -117,6 +124,7 @@ from shared.permissions import (
     permissions_for,
     role_label,
 )
+from shared.revenue import round_half_up
 from shared.stream_links import sign_stream_token
 from shared.streamer_grid import build_streamer_grid
 from shared.widget_chart import build_chart_widget, format_coins, format_eur
@@ -193,6 +201,25 @@ if not logger.handlers:
     logger.setLevel(logging.INFO)
 
 
+def _target_telegram_id(
+    ident: Optional[str],
+    tg_id_override: Optional[int],
+    target_row: Optional[Dict[str, Any]],
+) -> Optional[int]:
+    """Ermittelt die Telegram-ID des Zielkontos fuer den Selbstschutz der Access-Policy."""
+    if target_row is not None and target_row.get("telegram_id") is not None:
+        try:
+            return int(target_row["telegram_id"])
+        except (TypeError, ValueError):
+            pass
+    if tg_id_override is not None:
+        return int(tg_id_override)
+    clean = str(ident or "").strip().lstrip("@")
+    if clean.lstrip("-").isdigit():
+        return int(clean)
+    return None
+
+
 def generate_full_report_data(
     hours: int = 24,
     only_active: bool = False,
@@ -240,10 +267,10 @@ def generate_full_report_data(
     cards.sort(key=lambda c: (c["period_coins"], c["alltime_coins"]), reverse=True)
 
     total_period_coins = sum(c["period_coins"] for c in cards)
-    total_period_usd_net = round(sum(c["period_usd_net"] for c in cards), 2)
-    total_period_eur_net = round(sum(c["period_eur_net"] for c in cards), 2)
-    total_period_usd_gross = round(sum(c["period_usd_gross"] for c in cards), 2)
-    total_period_eur_gross = round(sum(c["period_eur_gross"] for c in cards), 2)
+    total_period_usd_net = round_half_up(sum(c["period_usd_net"] for c in cards), 2)
+    total_period_eur_net = round_half_up(sum(c["period_eur_net"] for c in cards), 2)
+    total_period_usd_gross = round_half_up(sum(c["period_usd_gross"] for c in cards), 2)
+    total_period_eur_gross = round_half_up(sum(c["period_eur_gross"] for c in cards), 2)
     total_gifts_sent = sum(c["period_gifts_sent"] for c in cards)
     live_now = sum(1 for c in cards if c["is_live"])
 
@@ -527,12 +554,29 @@ class TelegramBotService:
                     "Speicherplatz-Überwachung aktiv (Intervall: alle 15 Min, Alarm bei >=85%).",
                 )
 
+            if self._app.job_queue:
+                # F-11 Teil 3: offene Live-Alert-Deliveries regelmäßig nachholen.
+                self._app.job_queue.run_repeating(
+                    self._scheduled_live_alert_retry_job,
+                    interval=timedelta(seconds=15),
+                    first=timedelta(seconds=5),
+                    name="live_alert_delivery_retry",
+                )
+                self._log("INFO", "Live-Alert-Delivery-Retry aktiv (Intervall: alle 15 Sek.).")
+
             self._state = "running"
             self._started_at = datetime.now().isoformat(timespec="seconds")
             self._log(
                 "INFO",
                 f"toktracker Telegram-Bot ({self._bot_username}) gestartet [Modus: {get_telegram_access_mode().upper()}].",
             )
+
+            # Start-Catch-up: während des Downtimes angefallene Deliveries sofort
+            # nachholen; Fehler dürfen den Start nicht abbrechen.
+            try:
+                await self._retry_live_alert_deliveries()
+            except Exception as exc:
+                self._log("ERROR", f"Live-Alert Start-Catch-up fehlgeschlagen: {exc}")
 
         except Exception as exc:
             self._state = "error"
@@ -604,35 +648,126 @@ class TelegramBotService:
             self._log("ERROR", f"Live-Status-Event konnte nicht eingeplant werden: {exc}")
 
     async def _send_live_status_alert(self, payload: Dict[str, Any]) -> None:
-        """Serialisiert die Alert-Zustellung, damit parallele Events nicht doppelt senden."""
+        """Serialisiert die Alert-Zustellung, damit parallele Events nicht doppelt senden.
+
+        F-11 Teil 3: Redis-PubSub bleibt die Sofortbenachrichtigung. Zusaetzlich
+        wird jede Zustellung pro Abo+Session persistent in ``live_alert_deliveries``
+        angelegt (idempotent via UNIQUE(alert_id, session_id)) und aus den pending
+        Rows versendet, damit Zustellungen bei Fehlern/Neustart wiederholt werden
+        koennen. Bei fehlender Session-ID oder einem Persistenzfehler faellt der
+        Sofortpfad kontrollierbar auf das bisherige Direktverhalten zurueck.
+        """
         if self._live_alert_lock is None:
             self._live_alert_lock = asyncio.Lock()
         async with self._live_alert_lock:
-            await self._dispatch_live_status_alert(payload)
+            if (
+                enqueue_live_alert_deliveries is None
+                or list_pending_live_alert_deliveries is None
+            ):
+                await self._dispatch_live_status_alert(payload)
+                return
+            try:
+                session_id = int(payload.get("session_id") or 0)
+            except (TypeError, ValueError):
+                session_id = 0
+            if session_id <= 0:
+                await self._dispatch_live_status_alert(payload)
+                return
+            try:
+                await asyncio.to_thread(enqueue_live_alert_deliveries, payload)
+            except Exception as exc:
+                # Ohne Persistenz gibt es keine Retry-Grundlage: Direktversand
+                # wie bisher, damit die Benachrichtigung nicht verloren geht.
+                self._log(
+                    "ERROR",
+                    f"Live-Alert-Deliveries konnten nicht angelegt werden: {exc}",
+                )
+                await self._dispatch_live_status_alert(payload)
+                return
+            try:
+                pending = await asyncio.to_thread(
+                    list_pending_live_alert_deliveries,
+                    limit=50,
+                    session_id=session_id,
+                )
+            except Exception as exc:
+                # Die Rows existieren bereits; der Retry-Job stellt sie zu.
+                self._log("ERROR", f"Pending Live-Alert-Deliveries nicht ladbar: {exc}")
+                return
+            for row in pending or []:
+                row_payload = dict(payload)
+                row_payload["_delivery"] = row
+                try:
+                    await self._dispatch_live_status_alert(row_payload)
+                except Exception as exc:
+                    self._log(
+                        "ERROR",
+                        f"Live-Alert-Dispatch fuer Delivery {row.get('delivery_id')} "
+                        f"fehlgeschlagen: {exc}",
+                    )
 
     async def _dispatch_live_status_alert(self, payload: Dict[str, Any]) -> None:
-        """Verschickt einen Live-Alert an alle abonnierten Chats eines Streamers."""
+        """Verschickt einen Live-Alert an alle abonnierten Chats eines Streamers.
+
+        Mit internem Key ``_delivery`` (persistente Row aus
+        ``live_alert_deliveries``, F-11 Teil 3) wird genau diese eine Row
+        zugestellt und ihr Status quittiert; ohne ``_delivery`` bleibt das
+        bisherige Verhalten fuer Bestands-/Direkttests erhalten.
+        """
         if not self._app or self._state != "running":
             return
+        delivery = payload.get("_delivery")
+        if not isinstance(delivery, dict):
+            delivery = None
+
+        async def _skip_delivery(reason: str) -> None:
+            if delivery is not None and delivery.get("delivery_id") is not None:
+                await self._mark_delivery(
+                    mark_live_alert_delivery_skipped,
+                    int(delivery["delivery_id"]),
+                    reason,
+                )
+
         try:
-            streamer_id = int(payload.get("streamer_id") or 0)
-            session_id = int(payload.get("session_id") or 0)
+            streamer_id = int(
+                payload.get("streamer_id") or (delivery or {}).get("streamer_id") or 0
+            )
+            session_id = int(
+                payload.get("session_id") or (delivery or {}).get("session_id") or 0
+            )
         except (TypeError, ValueError):
+            await _skip_delivery("ungueltige streamer_id/session_id")
             return
         if not streamer_id or not session_id:
+            await _skip_delivery("ungueltige streamer_id/session_id")
             return
 
-        username = str(payload.get("username") or "").strip().lstrip("@")
+        def _meta(key: str) -> Any:
+            # Persistente Row-Metadaten haben Vorrang (Retry ohne PubSub-Payload),
+            # frische Payload-Werte dienen als Fallback. FLV/HLS sind bewusst
+            # nie Bestandteil der Row und kommen ausschließlich aus dem Payload.
+            if delivery is not None and delivery.get(key) not in (None, ""):
+                return delivery.get(key)
+            return payload.get(key)
+
+        username = str(_meta("username") or "").strip().lstrip("@")
         if not username:
+            await _skip_delivery("username fehlt")
             return
-        display_name = str(payload.get("display_name") or username)
-        title = str(payload.get("title") or "").strip()
-        avatar_url = str(payload.get("avatar_url") or "").strip()
+        display_name = str(_meta("display_name") or username)
+        title = str(_meta("title") or "").strip()
+        avatar_url = str(_meta("avatar_url") or "").strip()
 
-        alerts = await asyncio.to_thread(
-            list_streamer_alert_subscriptions,
-            streamer_id=streamer_id,
-        )
+        if delivery is not None:
+            alerts = [delivery]
+            if int(delivery.get("alert_enabled", 1) or 0) == 0:
+                await _skip_delivery("Alert-Abo deaktiviert")
+                return
+        else:
+            alerts = await asyncio.to_thread(
+                list_streamer_alert_subscriptions,
+                streamer_id=streamer_id,
+            )
         if not alerts:
             return
 
@@ -661,7 +796,7 @@ class TelegramBotService:
 
         safe_username = quote(username, safe="")
         tiktok_web_url = f"https://www.tiktok.com/@{safe_username}/live"
-        room_id = str(payload.get("room_id") or "").strip()
+        room_id = str(_meta("room_id") or "").strip()
         public_base_url = config.resolve_public_base_url()
         if public_base_url and room_id.isdigit():
             join_url = f"{public_base_url}/go/live/{safe_username}?room_id={quote(room_id, safe='')}"
@@ -731,9 +866,18 @@ class TelegramBotService:
         markup = InlineKeyboardMarkup(keyboard_rows)
 
         for alert in alerts:
+            alert_id = alert.get("alert_id") or alert.get("id")
+            raw_delivery_id = alert.get("delivery_id")
+            delivery_id = int(raw_delivery_id) if raw_delivery_id is not None else None
             try:
                 last_session = alert.get("last_notified_session_id")
                 if last_session is not None and int(last_session) == session_id:
+                    if delivery_id is not None:
+                        await self._mark_delivery(
+                            mark_live_alert_delivery_skipped,
+                            delivery_id,
+                            "bereits fuer diese Session benachrichtigt",
+                        )
                     continue
 
                 chat_id = int(alert.get("chat_id"))
@@ -767,6 +911,13 @@ class TelegramBotService:
                             f"Live-Alert für @{username} an Chat {chat_id} übersprungen: "
                             f"nur {offline_label} offline (Minimum {min_offline_minutes} Min.).",
                         )
+                        if delivery_id is not None:
+                            await self._mark_delivery(
+                                mark_live_alert_delivery_skipped,
+                                delivery_id,
+                                f"nur {offline_label} offline "
+                                f"(Minimum {min_offline_minutes} Min.)",
+                            )
                         continue
 
                 sent = False
@@ -792,18 +943,121 @@ class TelegramBotService:
                     )
                 await asyncio.to_thread(
                     mark_streamer_alert_notified,
-                    int(alert["id"]),
+                    int(alert_id),
                     session_id,
                 )
-                self._log(
-                    "INFO",
-                    f"Live-Alert für @{username} an Chat {chat_id} gesendet.",
-                )
             except Exception as exc:
+                if delivery_id is not None:
+                    # Versand fehlgeschlagen: Row bleibt fuer den Retry offen.
+                    await self._mark_delivery(
+                        mark_live_alert_delivery_failed, delivery_id, str(exc)
+                    )
                 self._log(
                     "ERROR",
                     f"Live-Alert für @{username} an Chat {alert.get('chat_id')} fehlgeschlagen: {exc}",
                 )
+                continue
+            if delivery_id is not None:
+                # Niemals vor dem erfolgreichen Versand als zugestellt markieren.
+                await self._mark_delivery(mark_live_alert_delivery_sent, delivery_id)
+            self._log(
+                "INFO",
+                f"Live-Alert für @{username} an Chat {chat_id} gesendet.",
+            )
+
+    async def _mark_delivery(self, mark_fn: Any, delivery_id: int, *args: Any) -> None:
+        """Quittiert eine Delivery (sent/failed/skipped); Fehler werden nur geloggt.
+
+        Eine fehlgeschlagene Status-Markierung blockiert weder den Versand noch
+        andere Deliveries; die Row bleibt dann pending und wird vom Retry-Job
+        erneut verarbeitet (At-least-once-Zustellung).
+        """
+        if mark_fn is None:
+            return
+        try:
+            await asyncio.to_thread(mark_fn, delivery_id, *args)
+        except Exception as exc:
+            self._log(
+                "ERROR", f"Delivery-Markierung fuer {delivery_id} fehlgeschlagen: {exc}"
+            )
+
+    async def _retry_live_alert_deliveries(self) -> None:
+        """Holt offene Live-Alert-Zustellungen nach (F-11 Teil 3).
+
+        Wird vom Retry-Job (alle 15 Sekunden) und einmal beim Start aufgerufen.
+        Eine fehlerhafte Row blockiert dabei niemals die uebrigen.
+        """
+        if list_pending_live_alert_deliveries is None:
+            return
+        if self._live_alert_lock is None:
+            self._live_alert_lock = asyncio.Lock()
+        async with self._live_alert_lock:
+            try:
+                pending = await asyncio.to_thread(
+                    list_pending_live_alert_deliveries, limit=50
+                )
+            except Exception as exc:
+                self._log("ERROR", f"Pending Live-Alert-Deliveries nicht ladbar: {exc}")
+                return
+            for row in pending or []:
+                try:
+                    payload = self._live_alert_retry_payload(row)
+                    await self._load_live_alert_stream_meta(
+                        payload, int(row.get("session_id") or 0)
+                    )
+                    payload["_delivery"] = row
+                    await self._dispatch_live_status_alert(payload)
+                except Exception as exc:
+                    self._log(
+                        "ERROR",
+                        f"Live-Alert-Retry fuer Delivery {row.get('delivery_id')} "
+                        f"fehlgeschlagen: {exc}",
+                    )
+
+    def _live_alert_retry_payload(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """Baut aus einer Delivery-Row ein Dispatch-Payload (bewusst ohne FLV/HLS)."""
+        return {
+            "streamer_id": row.get("streamer_id"),
+            "session_id": row.get("session_id"),
+            "username": row.get("username") or "",
+            "display_name": row.get("display_name") or "",
+            "avatar_url": row.get("avatar_url") or "",
+            "title": row.get("title") or "",
+            "room_id": row.get("room_id") or "",
+            "timestamp": row.get("timestamp"),
+        }
+
+    async def _load_live_alert_stream_meta(
+        self, payload: Dict[str, Any], session_id: int
+    ) -> None:
+        """Laedt FLV/HLS/Room-Meta best effort aus Redis nach (nie in der DB)."""
+        if session_id <= 0:
+            return
+        try:
+            raw = await get_bus().get_kv(f"{PREFIX_ALERT_STREAMS}{session_id}")
+        except Exception:
+            return
+        if not raw:
+            return
+        try:
+            meta = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            return
+        if not isinstance(meta, dict):
+            return
+        for key in ("flv_url", "hls_url", "room_id"):
+            value = str(meta.get(key) or "").strip()
+            if value and not str(payload.get(key) or "").strip():
+                payload[key] = value
+
+    async def _scheduled_live_alert_retry_job(
+        self, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """JobQueue-Einstieg: wiederholte Zustellung offener Live-Alert-Deliveries."""
+        try:
+            await self._retry_live_alert_deliveries()
+        except Exception as exc:
+            self._log("ERROR", f"Live-Alert-Retry-Job fehlgeschlagen: {exc}")
 
     async def _on_alert_urls_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Sendet FLV-/HLS-URLs als kopierbare Code-Blöcke für VLC & andere Mediaplayer."""
@@ -903,14 +1157,11 @@ class TelegramBotService:
         matched_ids: Set[int] = set()
         all_admin_ids: Set[int] = set()
 
-        for cid in config.env_allowed_telegram_ids:
-            if cid > 0:
-                all_admin_ids.add(int(cid))
-                if hint and str(cid) == hint:
-                    matched_ids.add(int(cid))
-
+        # Env-IDs sind seit S-10 nur noch eine Provisionierungsquelle für
+        # init_db()/Break-Glass, keine eigene Empfänger-Autorität. So wirken
+        # Revokes und Löschungen auch bei operativen Warnungen.
         for u in users:
-            if int(u.get("is_allowed", 0)) == 1 and u.get("role") == "admin":
+            if int(u.get("is_allowed", 0)) == 1 and normalize_role(u.get("role")) == "admin":
                 tg_id = u.get("telegram_id")
                 uname = str(u.get("username") or "").strip().lstrip("@").lower()
                 if tg_id and int(tg_id) > 0:
@@ -4823,7 +5074,8 @@ class TelegramBotService:
     async def _cmd_allow_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
             return
-        if not await self._authorize(update, require_permission=PERM_BOT_USERS_MANAGE):
+        access = await self._authorize(update, require_permission=PERM_BOT_USERS_MANAGE)
+        if not access:
             return
 
         reply_msg = update.effective_message.reply_to_message
@@ -4863,6 +5115,38 @@ class TelegramBotService:
 
         role = normalize_role(role)
 
+        # Zentrale Access-Policy (Audit F-01): kein Selbst-Rollen-/Statuswechsel,
+        # keine Verwaltung höherprivilegierter Ziele, admin nur durch admin,
+        # keine Rolle über der eigenen – auch bei delegiertem bot.users.manage.
+        target_row = await asyncio.to_thread(get_telegram_user_by_identifier, ident)
+        try:
+            assert_can_change_account(
+                actor_role=access.get("role"),
+                actor_record_id=(access.get("user") or {}).get("id"),
+                actor_telegram_id=int(update.effective_user.id),
+                target_row=target_row,
+                target_telegram_id=_target_telegram_id(ident, tg_id_override, target_row),
+                requested_role=role,
+                requested_is_allowed=1,
+            )
+        except AccessPolicyError as exc:
+            self._log(
+                "INFO",
+                f"/allow verweigert für Aktor {update.effective_user.id} "
+                f"(Ziel {ident}): {exc.code} – {exc}",
+            )
+            await update.effective_message.reply_text(
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Aktion nicht erlaubt",
+                    html.escape(str(exc)),
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
         row = await asyncio.to_thread(
             upsert_telegram_user_permission,
             ident,
@@ -4890,7 +5174,8 @@ class TelegramBotService:
     async def _cmd_revoke_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
             return
-        if not await self._authorize(update, require_permission=PERM_BOT_USERS_MANAGE):
+        access = await self._authorize(update, require_permission=PERM_BOT_USERS_MANAGE)
+        if not access:
             return
 
         reply_msg = update.effective_message.reply_to_message
@@ -4915,6 +5200,37 @@ class TelegramBotService:
                         "<code>/revoke &lt;telegram_id_oder_@username&gt;</code>",
                         "Oder in einer Gruppe auf die Nachricht einer Person mit <code>/revoke</code> antworten.",
                     ],
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        # Gleiche zentrale Access-Policy wie /allow: /revoke darf weder das
+        # eigene Konto sperren noch höherprivilegierte Konten treffen.
+        target_row = await asyncio.to_thread(get_telegram_user_by_identifier, ident)
+        try:
+            assert_can_change_account(
+                actor_role=access.get("role"),
+                actor_record_id=(access.get("user") or {}).get("id"),
+                actor_telegram_id=int(update.effective_user.id),
+                target_row=target_row,
+                target_telegram_id=_target_telegram_id(ident, tg_id_override, target_row),
+                requested_role="user",
+                requested_is_allowed=-1,
+            )
+        except AccessPolicyError as exc:
+            self._log(
+                "INFO",
+                f"/revoke verweigert für Aktor {update.effective_user.id} "
+                f"(Ziel {ident}): {exc.code} – {exc}",
+            )
+            await update.effective_message.reply_text(
+                bf.notice(
+                    bf.SEC_ADMIN,
+                    bf.AREA_ADMIN,
+                    "error",
+                    "Aktion nicht erlaubt",
+                    html.escape(str(exc)),
                 ),
                 parse_mode=ParseMode.HTML,
             )

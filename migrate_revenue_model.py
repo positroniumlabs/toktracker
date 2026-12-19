@@ -5,10 +5,18 @@ TokTracker - einmalige Revenue-Modell-Migration.
 Berechnet Gift-Events ab einem Cutoff mit den neuen Revenue-Profilen neu.
 Events vor dem Cutoff bleiben unangetastet (Legacy-Snapshots).
 
+D-01: Die Migration verändert `gift_events`/`tiktok_battles` direkt und
+umgeht damit den inkrementellen Rollup-Schreibpfad. Bei aktivem Rollup-Gate
+(`gift_rollups_ready=1`) wird deshalb OHNE `--rebuild-rollups` klar
+verweigert, bevor etwas geschrieben wird; mit `--rebuild-rollups` werden
+die Rollups und Perioden-Caches anschließend transaktional neu aufgebaut
+(DELETE+INSERT in einer Transaktion, siehe shared/db/rollups.py).
+
 Beispiele:
     python migrate_revenue_model.py
     python migrate_revenue_model.py --apply
     python migrate_revenue_model.py --cutoff 2026-11-01 --apply
+    python migrate_revenue_model.py --apply --rebuild-rollups
 """
 
 from __future__ import annotations
@@ -21,11 +29,13 @@ from typing import Any, Dict, List
 from shared.database import (
     get_db,
     get_revenue_profile_for_streamer,
+    get_settings,
     init_db,
     invalidate_overview_cache,
     list_revenue_profiles,
+    rebuild_gift_rollups,
 )
-from shared.revenue import compute_gift_revenue, normalize_profile
+from shared.revenue import compute_gift_revenue, normalize_profile, round_half_up
 
 BATCH_SIZE = 500
 GIFT_UPDATE_SQL = """
@@ -72,11 +82,25 @@ def _run_batches(sql: str, rows: List[tuple], label: str) -> None:
             print(f"{label}: {min(start + BATCH_SIZE, len(rows))}/{len(rows)}")
 
 
-def migrate(cutoff: str, apply: bool) -> None:
+def migrate(cutoff: str, apply: bool, rebuild_rollups: bool = False) -> None:
     init_db()
     profiles = list_revenue_profiles()
     if not profiles:
         raise SystemExit("Keine Revenue-Profile vorhanden.")
+
+    # D-01: Bei aktivem Rollup-Gate ohne Rebuild-Option klar verweigern,
+    # BEVOR irgendetwas geschrieben wird (Dashboards würden sonst alte
+    # Rollup-Werte neben neuen Raw-Werten anzeigen).
+    rollups_active = bool(get_settings().get("gift_rollups_ready"))
+    if apply and rollups_active and not rebuild_rollups:
+        raise SystemExit(
+            "Rollup-Gate ist AKTIV (gift_rollups_ready=1): Die Migration verändert "
+            "gift_events/tiktok_battles direkt, die Rollup-Tabellen würden veraltet "
+            "zurückbleiben. Erneut ausführen mit --apply --rebuild-rollups, damit die "
+            "Rollups und Perioden-Caches transaktional neu aufgebaut werden."
+        )
+    if rollups_active:
+        print("Hinweis: Rollup-Gate aktiv – Rollups werden nach der Migration neu aufgebaut.")
 
     with get_db() as conn:
         old_row = conn.execute(
@@ -159,10 +183,10 @@ def migrate(cutoff: str, apply: bool) -> None:
         revenue = compute_gift_revenue(int(battle["coins_earned"] or 0), profile)
         battle_updates.append(
             (
-                round(revenue["usd_net"], 2),
-                round(revenue["eur_net"], 2),
-                round(revenue["usd_gross"], 2),
-                round(revenue["eur_gross"], 2),
+                round_half_up(revenue["usd_net"], 2),
+                round_half_up(revenue["eur_net"], 2),
+                round_half_up(revenue["usd_gross"], 2),
+                round_half_up(revenue["eur_gross"], 2),
                 int(battle["id"]),
             )
         )
@@ -177,6 +201,21 @@ def migrate(cutoff: str, apply: bool) -> None:
             "Battles",
         )
 
+    if rebuild_rollups:
+        # D-01/D-02: Rollups + Perioden-Caches transaktional neu aufbauen
+        # (DELETE+INSERT in einer Transaktion), dann Caches invalidieren.
+        print("Baue Rollups und Perioden-Caches transaktional neu auf ...")
+        rebuild_gift_rollups(activate=True)
+    elif rollups_active:
+        # Gate war aktiv und es wurde nicht neu gebaut – darf nicht passieren
+        # (oben bereits verweigert), zur Sicherheit noch einmal absichern.
+        raise SystemExit("Rollup-Gate aktiv ohne Rebuild – Migration abgebrochen.")
+    else:
+        print(
+            "Hinweis: Rollup-Gate ist inaktiv. Vor einer späteren Aktivierung "
+            "der Rollups einmalig 'python backfill_gift_rollups.py' ausführen."
+        )
+
     invalidate_overview_cache()
     print("Migration abgeschlossen.")
 
@@ -185,9 +224,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Revenue-Modell-Migration")
     parser.add_argument("--cutoff", default="2026-11-01", help="Cutoff-Datum (YYYY-MM-DD)")
     parser.add_argument("--apply", action="store_true", help="Änderungen wirklich schreiben")
+    parser.add_argument(
+        "--rebuild-rollups",
+        action="store_true",
+        help="Rollups/Perioden-Caches nach der Migration transaktional neu aufbauen (D-01)",
+    )
     args = parser.parse_args()
     datetime.strptime(args.cutoff, "%Y-%m-%d")
-    migrate(args.cutoff, args.apply)
+    migrate(args.cutoff, args.apply, rebuild_rollups=args.rebuild_rollups)
 
 
 if __name__ == "__main__":

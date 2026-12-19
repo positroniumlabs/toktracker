@@ -299,9 +299,69 @@
                 if (e.target === donorModalOverlay) closeDonorModal();
             });
         }
-        document.addEventListener("keydown", (e) => {
-            if (e.key === "Escape") closeDonorModal();
+
+        // F-06: Delegierte Handler für dynamisch gerenderte Inhalte.
+        // Werte laufen ausschließlich über data-*-Attribute (HTML-Attribut-
+        // Kontext, Browser decodiert Entities beim Lesen) – niemals als
+        // JavaScript-String innerhalb eines Inline-Event-Handlers.
+        document.addEventListener("click", (e) => {
+            const target = e.target;
+            if (!target || typeof target.closest !== "function") return;
+
+            const vipBtn = target.closest("[data-vip-username]");
+            if (vipBtn) {
+                e.stopPropagation();
+                toggleVipQuick(vipBtn.getAttribute("data-vip-username") || "", vipBtn);
+                return;
+            }
+
+            const dossierEl = target.closest("[data-dossier-username]");
+            if (dossierEl) {
+                openDossier(dossierEl.getAttribute("data-dossier-username") || "");
+                return;
+            }
+
+            const tagValueEl = target.closest("[data-tag-value]");
+            if (tagValueEl) {
+                addModalTag(tagValueEl.getAttribute("data-tag-value") || "");
+                return;
+            }
+
+            const tagIndexEl = target.closest("[data-tag-index]");
+            if (tagIndexEl) {
+                removeModalTag(parseInt(tagIndexEl.getAttribute("data-tag-index"), 10));
+                return;
+            }
+
+            const actionEl = target.closest("[data-radar-action]");
+            if (actionEl) {
+                const action = actionEl.getAttribute("data-radar-action");
+                if (action === "toggle-modal-vip") toggleModalVip();
+                else if (action === "add-custom-tag") addCustomModalTag();
+                else if (action === "save-crm") saveModalCrm(true);
+            }
         });
+
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                closeDonorModal();
+                return;
+            }
+            // Enter im Tag-Eingabefeld des Dossiers (ersetzt inline onkeydown).
+            if (e.key === "Enter" && e.target && e.target.id === "modalNewTagInput") {
+                e.preventDefault();
+                addCustomModalTag();
+            }
+        });
+
+        // Defekte Bilder (Avatare/Gift-Icons) ausblenden – ersetzt inline onerror.
+        // error-Events bubblen nicht, daher Registrierung in der Capture-Phase.
+        document.addEventListener("error", (e) => {
+            const target = e.target;
+            if (target && target.tagName === "IMG" && target.hasAttribute("data-hide-on-error")) {
+                target.style.display = "none";
+            }
+        }, true);
 
         // Auto Refresh Toggle
         if (chkAutoRefresh) {
@@ -465,7 +525,7 @@
             const starTitle = isVip ? "Von VIP-Watchlist entfernen" : "Auf VIP-Watchlist setzen";
             const starChar = isVip ? "★" : "☆";
             const starBtn = canEditCrm
-                ? `<button type="button" class="vip-star-btn ${isVip ? 'is-vip' : ''}" onclick="window.tokRadar.toggleVipQuick('${uname}', event)" title="${starTitle}">${starChar}</button>`
+                ? `<button type="button" class="vip-star-btn ${isVip ? 'is-vip' : ''}" data-vip-username="${uname}" title="${starTitle}">${starChar}</button>`
                 : "";
 
             const tagsList = Array.isArray(d.tags) ? d.tags : [];
@@ -486,7 +546,7 @@
                             ${starBtn}
                             <div style="display:flex; flex-direction:column;">
                                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                                    <strong style="color:var(--text-strong); cursor:pointer;" onclick="window.tokRadar.openDossier('${uname}')">${dname}</strong>
+                                    <strong style="color:var(--text-strong); cursor:pointer;" data-dossier-username="${uname}">${dname}</strong>
                                     ${crossBadge}
                                     ${notesIcon}
                                 </div>
@@ -503,7 +563,7 @@
                     <td class="num-col mono hide-md">${formatNumber(d.streamer_count)}</td>
                     <td class="mono muted hide-sm" style="font-size:11.5px;">${escapeHtml(d.last_seen || "-")}</td>
                     <td style="text-align: right;">
-                        <button type="button" class="btn-link sm" onclick="window.tokRadar.openDossier('${uname}')" style="font-size:11.5px; padding:3px 8px;">
+                        <button type="button" class="btn-link sm" data-dossier-username="${uname}" style="font-size:11.5px; padding:3px 8px;">
                             Dossier →
                         </button>
                     </td>
@@ -620,7 +680,7 @@
         const streamerName = escapeHtml(m.streamer_display_name || m.streamer_username || "");
 
         const avatar = m.avatar_url
-            ? `<img src="${escapeHtml(m.avatar_url)}" class="chat-avatar" alt="" onerror="this.style.display='none'" />`
+            ? `<img src="${escapeHtml(m.avatar_url)}" class="chat-avatar" alt="" data-hide-on-error="1" />`
             : `<div class="chat-avatar" style="display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:var(--text-muted);">${uname.charAt(0).toUpperCase()}</div>`;
 
         return `
@@ -628,7 +688,7 @@
                 <div class="chat-user-line">
                     <div class="chat-user-info">
                         ${avatar}
-                        <span class="chat-donor-link" onclick="window.tokRadar.openDossier('${uname}')" title="Spender-Dossier öffnen">${nick}</span>
+                        <span class="chat-donor-link" data-dossier-username="${uname}" title="Spender-Dossier öffnen">${nick}</span>
                         <span class="mono muted" style="font-size:11px;">@${uname}</span>
                         ${tierBadge}
                     </div>
@@ -677,7 +737,7 @@
         }
 
         const avatar = p.avatar_url
-            ? `<img src="${escapeHtml(p.avatar_url)}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--border-strong);" alt="" onerror="this.style.display='none'" />`
+            ? `<img src="${escapeHtml(p.avatar_url)}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--border-strong);" alt="" data-hide-on-error="1" />`
             : `<div style="width:48px;height:48px;border-radius:50%;background:var(--bg-subtle);border:2px solid var(--border-color);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;color:var(--text-muted);">${(p.username||"?").charAt(0).toUpperCase()}</div>`;
 
         // Streamers breakdown table
@@ -708,7 +768,7 @@
         if (data.top_gifts && data.top_gifts.length > 0) {
             data.top_gifts.forEach(g => {
                 const icon = g.gift_icon_url
-                    ? `<img src="${escapeHtml(g.gift_icon_url)}" style="width:24px;height:24px;object-fit:contain;" alt="" onerror="this.style.display='none'" />`
+                    ? `<img src="${escapeHtml(g.gift_icon_url)}" style="width:24px;height:24px;object-fit:contain;" alt="" data-hide-on-error="1" />`
                     : `<span style="font-size:16px;">🎁</span>`;
                 giftsHtml += `
                     <div style="background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:6px; padding:10px; display:flex; align-items:center; justify-content:space-between;">
@@ -761,7 +821,7 @@
                         <div style="display:flex; align-items:center; gap:8px;">
                             <h3 style="margin:0; font-size:18px; color:var(--text-strong);">${escapeHtml(p.display_name)}</h3>
                             ${canEditCrm ? `
-                            <button type="button" class="vip-star-btn ${crm.is_vip ? 'is-vip' : ''}" onclick="window.tokRadar.toggleModalVip()" title="VIP-Status umschalten" style="font-size:18px;">
+                            <button type="button" class="vip-star-btn ${crm.is_vip ? 'is-vip' : ''}" data-radar-action="toggle-modal-vip" title="VIP-Status umschalten" style="font-size:18px;">
                                 ${crm.is_vip ? '★' : '☆'}
                             </button>` : ""}
                         </div>
@@ -797,7 +857,7 @@
                         <strong style="font-size:14px; color:var(--text-strong);">Gifter-CRM &amp; VIP-Watchlist</strong>
                         <span id="crmSaveStatus" class="mono" style="font-size:11px; color:#4ade80; display:none; margin-left:6px; font-weight:700;">✓ Gespeichert</span>
                     </div>
-                    <button type="button" id="modalBtnToggleVip" class="crm-vip-toggle ${crm.is_vip ? 'active' : ''}" onclick="window.tokRadar.toggleModalVip()">
+                    <button type="button" id="modalBtnToggleVip" class="crm-vip-toggle ${crm.is_vip ? 'active' : ''}" data-radar-action="toggle-modal-vip">
                         ${crm.is_vip ? '★ Auf VIP-Watchlist' : '☆ Nicht auf Watchlist'}
                     </button>
                 </div>
@@ -815,17 +875,17 @@
                     <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:10px;">
                         <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                             <span class="mono muted" style="font-size:10.5px;">Vorschläge:</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('Mega-Wal')">+ Mega-Wal</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('Agentur-Chef')">+ Agentur-Chef</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('Match-Sniper')">+ Match-Sniper</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('Stamm-Gifter')">+ Stamm-Gifter</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('High-Roller')">+ High-Roller</span>
-                            <span class="crm-quick-tag" onclick="window.tokRadar.addModalTag('Troll/Fake')">+ Troll/Fake</span>
+                            <span class="crm-quick-tag" data-tag-value="Mega-Wal">+ Mega-Wal</span>
+                            <span class="crm-quick-tag" data-tag-value="Agentur-Chef">+ Agentur-Chef</span>
+                            <span class="crm-quick-tag" data-tag-value="Match-Sniper">+ Match-Sniper</span>
+                            <span class="crm-quick-tag" data-tag-value="Stamm-Gifter">+ Stamm-Gifter</span>
+                            <span class="crm-quick-tag" data-tag-value="High-Roller">+ High-Roller</span>
+                            <span class="crm-quick-tag" data-tag-value="Troll/Fake">+ Troll/Fake</span>
                         </div>
 
                         <div style="display:flex; align-items:center; gap:6px;">
-                            <input type="text" id="modalNewTagInput" placeholder="Neuer Tag..." style="padding:4px 8px; font-size:11.5px; background:var(--bg-surface); color:var(--text-main); border:1px solid var(--border-color); border-radius:4px; width:130px;" onkeydown="if(event.key==='Enter'){event.preventDefault(); window.tokRadar.addCustomModalTag();}" />
-                            <button type="button" class="btn-link sm" onclick="window.tokRadar.addCustomModalTag()" style="padding:3px 8px; font-size:11.5px;">+ Tag</button>
+                            <input type="text" id="modalNewTagInput" placeholder="Neuer Tag..." style="padding:4px 8px; font-size:11.5px; background:var(--bg-surface); color:var(--text-main); border:1px solid var(--border-color); border-radius:4px; width:130px;" />
+                            <button type="button" class="btn-link sm" data-radar-action="add-custom-tag" style="padding:3px 8px; font-size:11.5px;">+ Tag</button>
                         </div>
                     </div>
                 </div>
@@ -838,7 +898,7 @@
                     </div>
                     <textarea id="modalNotesTextarea" class="crm-notes-textarea" placeholder="Interne Notizen zu diesem Spender (z. B. Streamer-Präferenzen, Taktik bei Matches, Agentur-Zugehörigkeit, Hintergrundinfos)...">${escapeHtml(crm.notes || "")}</textarea>
                     <div style="display:flex; justify-content:flex-end; margin-top:8px;">
-                        <button type="button" id="btnSaveCrmNotes" class="btn-link primary sm" onclick="window.tokRadar.saveModalCrm(true)" style="padding:5px 14px; font-size:12px;">
+                        <button type="button" id="btnSaveCrmNotes" class="btn-link primary sm" data-radar-action="save-crm" style="padding:5px 14px; font-size:12px;">
                             💾 Notizen &amp; Tags speichern
                         </button>
                     </div>
@@ -964,18 +1024,16 @@
         return tags.map((t, idx) => `
             <span class="crm-tag-pill">
                 ${escapeHtml(t)}
-                <span class="tag-del-btn" onclick="window.tokRadar.removeModalTag(${idx})" title="Tag entfernen">×</span>
+                <span class="tag-del-btn" data-tag-index="${idx}" title="Tag entfernen">×</span>
             </span>
         `).join("");
     }
 
-    // Quick toggle VIP from Table
-    async function toggleVipQuick(username, evt) {
-        if (evt) evt.stopPropagation();
+    // Quick toggle VIP from Table (btnEl = auslösendes Element aus der Delegation)
+    async function toggleVipQuick(username, btnEl) {
         if (!canEditCrm) return;
         try {
-            const btn = evt ? evt.currentTarget : null;
-            if (btn) btn.style.transform = "scale(1.4)";
+            if (btnEl) btnEl.style.transform = "scale(1.4)";
             const res = await fetch(`api/donor-radar/donors/${encodeURIComponent(username)}/toggle-vip`, {
                 method: "POST"
             });
@@ -1160,7 +1218,7 @@
             const vipStar = a.is_vip ? `<span style="color:#fbbf24; font-size:12px; margin-right:2px;">★</span>` : "";
 
             html += `
-                <div class="whale-ticker-chip" onclick="window.tokRadar.openDossier('${uname}')" title="Klicken für Spender-Dossier">
+                <div class="whale-ticker-chip" data-dossier-username="${uname}" title="Klicken für Spender-Dossier">
                     <span>${badge}</span>
                     ${vipStar}
                     <strong style="color:var(--text-strong);">${nick}</strong>
@@ -1201,7 +1259,7 @@
                     <span class="mono" style="color: #fbbf24;">${formatNumber(coins)} Coins (~${formatCurrency(eurNet, "EUR")})</span>
                 </div>
                 <div class="whale-toast-msg">
-                    <span class="chat-donor-link" style="font-weight:700; color:#38bdf8;" onclick="window.tokRadar.openDossier('${uname}')">${nick}</span>
+                    <span class="chat-donor-link" style="font-weight:700; color:#38bdf8;" data-dossier-username="${uname}">${nick}</span>
                     <span class="mono muted" style="font-size:11px;">(@${uname})</span>
                     <span>hat an</span>
                     <strong style="color:var(--text-strong);">@${streamerName}</strong>
@@ -1282,7 +1340,7 @@
                         const nick = escapeHtml(fw.display_name || fw.username);
                         const crm = fw.crm || { is_vip: false, tags: [] };
                         const vipStar = canEditCrm
-                            ? `<button type="button" class="vip-star-btn ${crm.is_vip ? 'is-vip' : ''}" onclick="window.tokRadar.toggleVipQuick('${uname}', event)" title="VIP-Status umschalten">${crm.is_vip ? '★' : '☆'}</button>`
+                            ? `<button type="button" class="vip-star-btn ${crm.is_vip ? 'is-vip' : ''}" data-vip-username="${uname}" title="VIP-Status umschalten">${crm.is_vip ? '★' : '☆'}</button>`
                             : "";
                         const tierBadge = renderTierBadge(fw.tier);
                         const tagsHtml = renderDonorItemTags(crm.tags);
@@ -1293,10 +1351,10 @@
                         const newAvatarUrl = shift.new_streamer_avatar || (fw.to_streamer ? fw.to_streamer.avatar_url : "");
 
                         const oldAvatar = oldAvatarUrl
-                            ? `<img src="${escapeHtml(oldAvatarUrl)}" class="chat-avatar" style="width:20px;height:20px;min-width:20px;min-height:20px;max-width:20px;max-height:20px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" onerror="this.style.display='none'" />`
+                            ? `<img src="${escapeHtml(oldAvatarUrl)}" class="chat-avatar" style="width:20px;height:20px;min-width:20px;min-height:20px;max-width:20px;max-height:20px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" data-hide-on-error="1" />`
                             : "";
                         const newAvatar = newAvatarUrl
-                            ? `<img src="${escapeHtml(newAvatarUrl)}" class="chat-avatar" style="width:20px;height:20px;min-width:20px;min-height:20px;max-width:20px;max-height:20px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" onerror="this.style.display='none'" />`
+                            ? `<img src="${escapeHtml(newAvatarUrl)}" class="chat-avatar" style="width:20px;height:20px;min-width:20px;min-height:20px;max-width:20px;max-height:20px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" data-hide-on-error="1" />`
                             : "";
 
                         const oldCoins = formatNumber(shift.old_coins !== undefined ? shift.old_coins : (fw.from_streamer ? fw.from_streamer.coins : 0));
@@ -1306,7 +1364,7 @@
                         const scoreLabel = escapeHtml(fw.label || "Multi-Streamer");
 
                         const avatar = fw.avatar_url
-                            ? `<img src="${escapeHtml(fw.avatar_url)}" class="donor-avatar" style="width:32px;height:32px;min-width:32px;min-height:32px;max-width:32px;max-height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" onerror="this.style.display='none'" />`
+                            ? `<img src="${escapeHtml(fw.avatar_url)}" class="donor-avatar" style="width:32px;height:32px;min-width:32px;min-height:32px;max-width:32px;max-height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" data-hide-on-error="1" />`
                             : `<div class="donor-avatar" style="width:32px;height:32px;min-width:32px;min-height:32px;max-width:32px;max-height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--text-muted);background:var(--bg-surface);border:1px solid var(--border-color);flex-shrink:0;">${uname.charAt(0).toUpperCase()}</div>`;
 
                         html += `
@@ -1315,7 +1373,7 @@
                                     <div style="display:flex; align-items:center; gap:8px;">
                                         ${avatar}
                                         <div>
-                                            <div class="donor-link" onclick="window.tokRadar.openDossier('${uname}')">${nick}</div>
+                                            <div class="donor-link" data-dossier-username="${uname}">${nick}</div>
                                             <div class="mono muted" style="font-size:11px;">@${uname}</div>
                                         </div>
                                     </div>
@@ -1359,7 +1417,7 @@
                                     </div>
                                 </td>
                                 <td style="text-align:center;">
-                                    <button type="button" class="btn-link sm" onclick="window.tokRadar.openDossier('${uname}')" style="font-size:11px; padding:3px 8px;">
+                                    <button type="button" class="btn-link sm" data-dossier-username="${uname}" style="font-size:11px; padding:3px 8px;">
                                         Dossier →
                                     </button>
                                 </td>
@@ -1398,10 +1456,10 @@
                         const pctB = 100 - pctA;
 
                         const avatarA = (pair.streamer_a_avatar || pair.s1_avatar)
-                            ? `<img src="${escapeHtml(pair.streamer_a_avatar || pair.s1_avatar)}" class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" onerror="this.style.display='none'" />`
+                            ? `<img src="${escapeHtml(pair.streamer_a_avatar || pair.s1_avatar)}" class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" data-hide-on-error="1" />`
                             : `<div class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex-shrink:0;">${uA.charAt(0).toUpperCase()}</div>`;
                         const avatarB = (pair.streamer_b_avatar || pair.s2_avatar)
-                            ? `<img src="${escapeHtml(pair.streamer_b_avatar || pair.s2_avatar)}" class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" onerror="this.style.display='none'" />`
+                            ? `<img src="${escapeHtml(pair.streamer_b_avatar || pair.s2_avatar)}" class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--border-color);" alt="" data-hide-on-error="1" />`
                             : `<div class="chat-avatar" style="width:24px;height:24px;min-width:24px;min-height:24px;max-width:24px;max-height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex-shrink:0;">${uB.charAt(0).toUpperCase()}</div>`;
 
                         const topDonorsList = pair.top_donors || pair.top_shared_donors || [];
@@ -1413,7 +1471,7 @@
                                 const dn = escapeHtml(d.display_name || d.username);
                                 const dc = formatNumber(d.total_coins || d.coins || 0);
                                 donorsHtml += `
-                                    <span class="crm-quick-tag" onclick="window.tokRadar.openDossier('${du}')" title="${du}: ${dc} Coins an beide Kanäle">
+                                    <span class="crm-quick-tag" data-dossier-username="${du}" title="${du}: ${dc} Coins an beide Kanäle">
                                         ${dn} (${dc})
                                     </span>
                                 `;
@@ -1497,17 +1555,6 @@
             syncIntervalId = null;
         }
     }
-
-    // Export globally for inline onclick
-    window.tokRadar = {
-        openDossier: openDossier,
-        toggleVipQuick: toggleVipQuick,
-        toggleModalVip: toggleModalVip,
-        addModalTag: addModalTag,
-        addCustomModalTag: addCustomModalTag,
-        removeModalTag: removeModalTag,
-        saveModalCrm: saveModalCrm,
-    };
 
     // Initialize on DOM Ready
     document.addEventListener("DOMContentLoaded", () => {

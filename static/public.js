@@ -122,6 +122,21 @@ async function loadPublicOverview(isSilent = false) {
     }
 }
 
+// S-09: public_banner.btn_url ist administrativ gesetzt (settings.manage),
+// darf aber trotzdem keine anderen URL-Schemes enthalten. Nur absolutes
+// https: ist erlaubt; alles andere (javascript:, data:, relativ, ...) wird
+// verworfen und der Button ausgeblendet.
+function sanitizePublicBannerUrl(url) {
+    if (!url) return "";
+    try {
+        const parsed = new URL(String(url));
+        if (parsed.protocol !== "https:") return "";
+        return parsed.href;
+    } catch (e) {
+        return "";
+    }
+}
+
 function updatePublicBanner(banner) {
     const el = document.getElementById("publicAnnouncementBanner");
     if (!el || !banner) return;
@@ -150,7 +165,17 @@ function updatePublicBanner(banner) {
     if (titleEl) titleEl.textContent = banner.title || "Exklusive Whitelist-Features & Chat-Intelligence";
     if (textEl) textEl.textContent = banner.text || "";
     if (btnTextEl) btnTextEl.textContent = banner.btn_text || "Whitelist anfragen ↗";
-    if (btnEl && banner.btn_url) btnEl.href = banner.btn_url;
+    if (btnEl) {
+        const safeUrl = sanitizePublicBannerUrl(banner.btn_url);
+        if (safeUrl) {
+            btnEl.href = safeUrl;
+            btnEl.rel = "noopener noreferrer";
+            btnEl.classList.remove("is-hidden");
+        } else {
+            btnEl.removeAttribute("href");
+            btnEl.classList.add("is-hidden");
+        }
+    }
 
     if (tagEl) {
         if (banner.style === "warning") tagEl.textContent = "⚠️ WICHTIG";
@@ -199,7 +224,7 @@ function renderPublicLeaderboard() {
                     <div class="streamer-card-mobile ${isLive ? 'is-live' : ''}">
                         <div class="streamer-card-header">
                             <span class="rank-badge ${topRankClass}">#${rank}</span>
-                            <img src="${escapeHtml(avatar)}" alt="${escapeHtml(s.username)}" class="streamer-card-avatar" onerror="this.src='pictures/bot_avatar.jpg'" />
+                            <img src="${escapeHtml(avatar)}" alt="${escapeHtml(s.username)}" class="streamer-card-avatar" data-avatar-fallback="pictures/bot_avatar.jpg" />
                             <div class="streamer-card-info">
                                 <div class="streamer-card-title">${escapeHtml(s.display_name || s.username)}</div>
                                 <div class="streamer-card-uname">@${escapeHtml(s.username)}</div>
@@ -232,7 +257,7 @@ function renderPublicLeaderboard() {
                         </div>
 
                         <div class="streamer-card-footer">
-                            <button type="button" class="sm primary" onclick="showPublicStreamerDetail(${s.id}); return false;" style="flex:1;">
+                            <button type="button" class="sm primary" data-streamer-detail-id="${escapeHtml(String(s.id))}" style="flex:1;">
                                 📊 Detail-Auswertung
                             </button>
                             <a class="btn-link sm mono" href="https://www.tiktok.com/@${encodeURIComponent(s.username)}/live" target="_blank" rel="noopener">
@@ -273,7 +298,7 @@ function renderPublicLeaderboard() {
                         <span class="rank-badge ${rankClass}">#${rank}</span>
                     </td>
                     <td>
-                        <strong><a href="#" onclick="showPublicStreamerDetail(${s.id}); return false;">${escapeHtml(s.display_name || s.username)}</a></strong>
+                        <strong><a href="#" data-streamer-detail-id="${escapeHtml(String(s.id))}">${escapeHtml(s.display_name || s.username)}</a></strong>
                         <div class="mono muted">@${escapeHtml(s.username)}</div>
                     </td>
                     <td>${statusBadge}</td>
@@ -294,7 +319,7 @@ function renderPublicLeaderboard() {
                     </td>
                     <td>
                         <div class="action-group">
-                            <button type="button" class="sm primary" onclick="showPublicStreamerDetail(${s.id}); return false;">Auswertung</button>
+                            <button type="button" class="sm primary" data-streamer-detail-id="${escapeHtml(String(s.id))}">Auswertung</button>
                             <a class="btn-link sm mono hide-sm" href="https://www.tiktok.com/@${encodeURIComponent(s.username)}/live" target="_blank" rel="noopener">TikTok ↗</a>
                         </div>
                     </td>
@@ -540,7 +565,7 @@ function renderPublicLiveActiveBattles(liveBattles) {
                                     ${p.is_tracked ? '<span style="color:#10b981;">● Getrackt</span>' : ''}
                                 </div>
                                 <div style="width:38px; height:38px; margin:0 auto 4px; border-radius:50%; overflow:hidden;">
-                                    <img src="${escapeHtml(p.avatar_url || 'pictures/bot_avatar.jpg')}" style="width:100%; height:100%; object-fit:cover;" onerror="this.src='pictures/bot_avatar.jpg'" />
+                                    <img src="${escapeHtml(p.avatar_url || 'pictures/bot_avatar.jpg')}" style="width:100%; height:100%; object-fit:cover;" data-avatar-fallback="pictures/bot_avatar.jpg" />
                                 </div>
                                 <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.display_name || p.username || '')}</div>
                                 <div class="mono" style="font-size:10px; color:var(--text-muted);">@${escapeHtml(p.username || '')}</div>
@@ -744,7 +769,7 @@ function renderPublicBattlesFeed(data) {
                                     ${isWinnerSlot ? '<span>👑</span>' : '<span></span>'}
                                 </div>
                                 <div class="participant-avatar-wrap" style="width:44px; height:44px; margin:0 auto 6px; border-radius:50%; overflow:hidden;">
-                                    <img src="${escapeHtml(p.avatar)}" alt="${escapeHtml(p.username)}" class="battle-avatar ${isWinnerSlot ? 'winner-ring' : ''}" onerror="this.src='pictures/bot_avatar.jpg';" />
+                                    <img src="${escapeHtml(p.avatar)}" alt="${escapeHtml(p.username)}" class="battle-avatar ${isWinnerSlot ? 'winner-ring' : ''}" data-avatar-fallback="pictures/bot_avatar.jpg" />
                                 </div>
                                 <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
                                 <div class="mono" style="font-size:10px; color:var(--text-muted);">@${escapeHtml(p.username)}</div>
@@ -762,7 +787,7 @@ function renderPublicBattlesFeed(data) {
                 <div class="battle-arena-1v1">
                     <div class="battle-participant streamer">
                         <div class="participant-avatar-wrap">
-                            <img src="${escapeHtml(b.streamer_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Streamer" class="battle-avatar ${isWin ? 'winner-ring' : ''}" onerror="this.src='pictures/bot_avatar.jpg'" />
+                            <img src="${escapeHtml(b.streamer_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Streamer" class="battle-avatar ${isWin ? 'winner-ring' : ''}" data-avatar-fallback="pictures/bot_avatar.jpg" />
                         </div>
                         <div class="participant-name">${escapeHtml(b.streamer_display_name || b.streamer_username)}</div>
                         <div class="participant-handle mono">@${escapeHtml(b.streamer_username)}</div>
@@ -779,7 +804,7 @@ function renderPublicBattlesFeed(data) {
                     </div>
                     <div class="battle-participant opponent">
                         <div class="participant-avatar-wrap">
-                            <img src="${escapeHtml(b.opponent_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Gegner" class="battle-avatar ${isLose ? 'winner-ring' : ''}" onerror="this.src='pictures/bot_avatar.jpg'" />
+                            <img src="${escapeHtml(b.opponent_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Gegner" class="battle-avatar ${isLose ? 'winner-ring' : ''}" data-avatar-fallback="pictures/bot_avatar.jpg" />
                         </div>
                         <div class="participant-name">${escapeHtml(b.opponent_display_name || b.opponent_username || 'Gegner')}</div>
                         <div class="participant-handle mono">@${escapeHtml(b.opponent_username || 'unbekannt')}</div>
@@ -793,7 +818,7 @@ function renderPublicBattlesFeed(data) {
                 <div class="battle-arena-1v1">
                     <div class="battle-participant streamer">
                         <div class="participant-avatar-wrap">
-                            <img src="${escapeHtml(b.streamer_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Streamer" class="battle-avatar ${isWin ? 'winner-ring' : ''}" onerror="this.src='pictures/bot_avatar.jpg'" />
+                            <img src="${escapeHtml(b.streamer_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Streamer" class="battle-avatar ${isWin ? 'winner-ring' : ''}" data-avatar-fallback="pictures/bot_avatar.jpg" />
                         </div>
                         <div class="participant-name">${escapeHtml(b.streamer_display_name || b.streamer_username)}</div>
                         <div class="participant-handle mono">@${escapeHtml(b.streamer_username)}</div>
@@ -811,7 +836,7 @@ function renderPublicBattlesFeed(data) {
 
                     <div class="battle-participant opponent">
                         <div class="participant-avatar-wrap">
-                            <img src="${escapeHtml(b.opponent_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Gegner" class="battle-avatar ${isLose ? 'winner-ring' : ''}" onerror="this.src='pictures/bot_avatar.jpg'" />
+                            <img src="${escapeHtml(b.opponent_avatar_url || 'pictures/bot_avatar.jpg')}" alt="Gegner" class="battle-avatar ${isLose ? 'winner-ring' : ''}" data-avatar-fallback="pictures/bot_avatar.jpg" />
                         </div>
                         <div class="participant-name">${escapeHtml(b.opponent_display_name || b.opponent_username || 'Gegner')}</div>
                         <div class="participant-handle mono">@${escapeHtml(b.opponent_username || 'unbekannt')}</div>
@@ -1136,6 +1161,28 @@ document.addEventListener("DOMContentLoaded", () => {
             sessionStorage.setItem("toktracker_banner_dismissed", title + "::" + text);
         }
     });
+
+    // Delegierte Handler für dynamisch gerenderte Inhalte (keine Inline-Handler):
+    // Streamer-Detail-Aufruf läuft über data-streamer-detail-id.
+    document.addEventListener("click", (e) => {
+        const target = e.target;
+        if (!target || typeof target.closest !== "function") return;
+        const trigger = target.closest("[data-streamer-detail-id]");
+        if (!trigger) return;
+        e.preventDefault();
+        showPublicStreamerDetail(trigger.getAttribute("data-streamer-detail-id") || "");
+    });
+
+    // Avatar-Fallback bei Ladefehlern (ersetzt inline onerror). Capture-Phase,
+    // weil error-Events nicht bubblen; der src-Vergleich verhindert Schleifen.
+    document.addEventListener("error", (e) => {
+        const img = e.target;
+        if (!img || img.tagName !== "IMG") return;
+        const fallback = img.getAttribute("data-avatar-fallback");
+        if (fallback && img.getAttribute("src") !== fallback) {
+            img.setAttribute("src", fallback);
+        }
+    }, true);
 
     // 8. Erste Datenladung
     loadPublicOverview();

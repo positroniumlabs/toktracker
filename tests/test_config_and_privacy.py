@@ -23,10 +23,13 @@ class TestSessionSecretHardening(unittest.TestCase):
         self.assertEqual(cfg.session_secret_source, "env")
         self.assertEqual(cfg.session_secret, "s" * 40)
 
-    def test_secret_is_derived_when_sources_available(self):
-        cfg = AppConfig(session_secret="", telegram_bot_token="123:abc", api_key="key")
-        self.assertEqual(cfg.session_secret_source, "derived")
-        self.assertEqual(len(cfg.session_secret), 64)
+    def test_credentials_never_derive_session_secret(self):
+        first = AppConfig(session_secret="", telegram_bot_token="123:abc", api_key="key")
+        second = AppConfig(session_secret="", telegram_bot_token="123:abc", api_key="key")
+        self.assertEqual(first.session_secret_source, "ephemeral")
+        self.assertEqual(second.session_secret_source, "ephemeral")
+        self.assertEqual(len(first.session_secret), 64)
+        self.assertNotEqual(first.session_secret, second.session_secret)
 
     def test_ephemeral_secret_is_random_per_instance(self):
         first = AppConfig(session_secret="", telegram_bot_token="", api_key="")

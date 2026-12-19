@@ -94,9 +94,13 @@ class TestPermissionMatrix(unittest.TestCase):
                 self.assertTrue(has_permission(_payload(ROLE_ADMIN), permission))
 
     def test_api_keys_manage_is_critical_and_deniable(self):
-        from routers.access import _CRITICAL_PERMISSIONS
+        from shared.access_policy import CRITICAL_PERMISSIONS
+        from shared.permissions import PERM_BOT_SETTINGS_MANAGE, PERM_BOT_USERS_MANAGE
 
-        self.assertIn(PERM_API_KEYS_MANAGE, _CRITICAL_PERMISSIONS)
+        self.assertIn(PERM_API_KEYS_MANAGE, CRITICAL_PERMISSIONS)
+        # Audit F-01: sicherheitskritische Bot-Rechte sind ebenfalls kritisch.
+        self.assertIn(PERM_BOT_USERS_MANAGE, CRITICAL_PERMISSIONS)
+        self.assertIn(PERM_BOT_SETTINGS_MANAGE, CRITICAL_PERMISSIONS)
         payload = _payload(ROLE_ADMIN)
         payload["permission_denies"] = [PERM_API_KEYS_MANAGE]
         self.assertFalse(has_permission(payload, PERM_API_KEYS_MANAGE))

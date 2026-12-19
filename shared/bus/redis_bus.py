@@ -4,7 +4,8 @@ import logging
 import math
 import secrets
 import threading
-from typing import Any, Callable, Dict, List, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional, Set
 
 import redis
 import redis.asyncio as aioredis
@@ -12,6 +13,21 @@ import redis.asyncio as aioredis
 from shared.bus.base import BaseBus
 
 logger = logging.getLogger("toktracker.redis_bus")
+
+# PubSub-Reconnect-Backoff (F-11): Der Backoff wird EINMAL initialisiert und
+# wachsen exponentiell bis zum Cap. Zurückgesetzt wird er erst nach stabilem
+# Listen oder erfolgreicher Nachrichtenverarbeitung – niemals bei jeder
+# Schleifeniteration (sonst Reconnect-Sturm im 1s-Takt bei Redis-Ausfall).
+PUBSUB_BACKOFF_INITIAL_SECONDS = 1.0
+PUBSUB_BACKOFF_CAP_SECONDS = 15.0
+# Ab dieser stabilen Listen-Dauer gilt die Verbindung als gesund und der
+# Backoff wird zurückgesetzt (auch ohne frisch verarbeitete Nachricht).
+PUBSUB_STABLE_LISTEN_SECONDS = 30.0
+# TTL für RPC-Antwort-Queues (auch Fehlerantworten laufen über diesen Pfad).
+RPC_REPLY_TTL_SECONDS = 30
+# Default für die begrenzte RPC-Parallelität (F-11): Ein schwerer Report blockiert
+# so keine Login-RPCs mehr, zugleich ist die Zahl paralleler Handler begrenzt.
+RPC_DEFAULT_MAX_PARALLEL = 4
 
 LUA_RENEW_LEASE = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -65,9 +81,13 @@ class RedisBus(BaseBus):
     Bietet sowohl asynchrone als auch synchrone Methoden.
     """
 
-    def __init__(self, redis_url: str):
+    def __init__(self, redis_url: str, rpc_max_parallel: int = RPC_DEFAULT_MAX_PARALLEL):
         self.redis_url = redis_url
         self._async_client: Optional[aioredis.Redis] = None
+        # Begrenzte Parallelität der RPC-Handler (F-11): Verhindert, dass ein
+        # einzelner langer Handler (z.B. 24h-Report) alle anderen RPCs
+        # (z.B. Login-Challenges mit kurzem Timeout) blockiert.
+        self._rpc_max_parallel = max(1, int(rpc_max_parallel))
         # Eigener Client für blockierende RPC-Lesungen (BLPOP): Der Server blockt
         # bis zum Command-timeout; ein socket_timeout <= BLPOP-timeout lässt JEDE
         # Leer-Lesung in einen redis-py-Fehler laufen (Error-Spam) und kann im
@@ -78,6 +98,8 @@ class RedisBus(BaseBus):
         self._sync_client: Optional[redis.Redis] = None
         self._sync_lock = threading.Lock()
         self._sub_tasks: List[asyncio.Task] = []
+        # Laufende RPC-Handler-Tasks (separat trackingbar/cancelbar, F-11).
+        self._rpc_tasks: Set[asyncio.Task] = set()
         self._running = False
 
     async def connect(self) -> None:
@@ -129,6 +151,9 @@ class RedisBus(BaseBus):
         for t in self._sub_tasks:
             t.cancel()
         self._sub_tasks.clear()
+        for t in list(self._rpc_tasks):
+            t.cancel()
+        self._rpc_tasks.clear()
         if self._async_client is not None:
             await self._async_client.aclose()
             self._async_client = None
@@ -164,8 +189,14 @@ class RedisBus(BaseBus):
 
         async def _listen_loop():
             current_pubsub: Optional[Any] = pubsub
-            backoff = 1.0
+            # Backoff NUR hier initialisieren (F-11): Ein Reset innerhalb der
+            # Schleife würde die Exponential-Vergrößerung bei jedem Durchlauf
+            # überschreiben und bei Redis-Ausfall einen Reconnect-Sturm im
+            # 1-Sekunden-Takt verursachen.
+            backoff = PUBSUB_BACKOFF_INITIAL_SECONDS
             while self._running:
+                stable_listen = False
+                listen_started: Optional[float] = None
                 try:
                     if current_pubsub is None:
                         await self.connect()
@@ -173,7 +204,7 @@ class RedisBus(BaseBus):
                         current_pubsub = self._async_client.pubsub()
                         await current_pubsub.subscribe(channel)
                         logger.info("PubSub-Abo für %s wiederhergestellt.", channel)
-                    backoff = 1.0
+                    listen_started = time.monotonic()
                     async for msg in current_pubsub.listen():
                         if not self._running:
                             break
@@ -183,6 +214,9 @@ class RedisBus(BaseBus):
                                 res = handler(data)
                                 if asyncio.iscoroutine(res):
                                     await res
+                                # Erfolgreich verarbeitete Nachricht: Die
+                                # Verbindung steht, Backoff zurücksetzen.
+                                stable_listen = True
                             except Exception as exc:
                                 logger.error("Fehler im PubSub-Handler für %s: %s", channel, exc)
                 except asyncio.CancelledError:
@@ -205,9 +239,20 @@ class RedisBus(BaseBus):
                             pass
                         current_pubsub = None
 
+                # Reset erst nach stabilem Listen (zeitbasiert, für beide
+                # Exit-Pfade) oder erfolgreicher Verarbeitung – nicht pauschal.
+                if (
+                    not stable_listen
+                    and listen_started is not None
+                    and time.monotonic() - listen_started >= PUBSUB_STABLE_LISTEN_SECONDS
+                ):
+                    stable_listen = True
+                if stable_listen:
+                    backoff = PUBSUB_BACKOFF_INITIAL_SECONDS
+
                 if self._running:
                     await asyncio.sleep(backoff)
-                    backoff = min(backoff * 2.0, 15.0)
+                    backoff = min(backoff * 2.0, PUBSUB_BACKOFF_CAP_SECONDS)
 
         task = asyncio.create_task(_listen_loop())
         self._sub_tasks.append(task)
@@ -370,8 +415,53 @@ class RedisBus(BaseBus):
                 except Exception:
                     pass
 
-    async def rpc_listen(self, queue: str, handler: Callable[[Dict[str, Any]], Any]) -> None:
+    async def rpc_listen(
+        self,
+        queue: str,
+        handler: Callable[[Dict[str, Any]], Any],
+        max_parallel: Optional[int] = None,
+    ) -> None:
+        """RPC-Listener mit begrenzter Parallelität und garantierter Fehlerantwort (F-11).
+
+        - Handler-Fehler (und ``None``-Antworten) werden immer als
+          ``{"ok": False, "error": ...}``-Reply mit TTL an den Caller zurück-
+          geschickt, statt ihn in einen Timeout laufen zu lassen.
+        - Requests werden mit begrenzter Parallelität (Semaphore) verarbeitet:
+          Ein langer Handler (z.B. 24h-Report) blockiert dadurch keine anderen
+          RPCs (z.B. Login-Challenges mit kurzem Timeout) mehr.
+        """
         client = await self._get_rpc_client()
+        limit = max(1, int(max_parallel)) if max_parallel else self._rpc_max_parallel
+        semaphore = asyncio.Semaphore(limit)
+
+        async def _handle_request(req: Dict[str, Any]) -> None:
+            try:
+                reply_to = req.get("_reply_to")
+                try:
+                    reply_payload = handler(req)
+                    if asyncio.iscoroutine(reply_payload):
+                        reply_payload = await reply_payload
+                    if reply_payload is None:
+                        reply_payload = {
+                            "ok": False,
+                            "error": "RPC-Handler hat keine Antwort geliefert",
+                        }
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.error("Fehler im RPC-Handler auf %s: %s", queue, exc)
+                    reply_payload = {"ok": False, "error": f"RPC-Handler-Fehler: {exc}"}
+
+                if reply_to:
+                    try:
+                        await client.rpush(reply_to, json.dumps(reply_payload, default=str))
+                        await client.expire(reply_to, RPC_REPLY_TTL_SECONDS)
+                    except Exception as exc:
+                        logger.error("RPC-Antwort an %s fehlgeschlagen: %s", reply_to, exc)
+            except asyncio.CancelledError:
+                raise
+            finally:
+                semaphore.release()
 
         async def _worker():
             while self._running:
@@ -379,15 +469,18 @@ class RedisBus(BaseBus):
                     res = await client.blpop(queue, timeout=5)
                     if res and len(res) == 2:
                         raw_data = res[1]
-                        req = json.loads(raw_data)
-                        reply_to = req.get("_reply_to")
-                        reply_payload = handler(req)
-                        if asyncio.iscoroutine(reply_payload):
-                            reply_payload = await reply_payload
-
-                        if reply_to and reply_payload is not None:
-                            await client.rpush(reply_to, json.dumps(reply_payload, default=str))
-                            await client.expire(reply_to, 30)
+                        try:
+                            req = json.loads(raw_data)
+                        except Exception as exc:
+                            logger.error("Ungültige RPC-Nachricht auf %s verworfen: %s", queue, exc)
+                            continue
+                        # Erst wenn ein Verarbeitungs-Slot frei ist, wird die
+                        # gepoppte Anfrage an einen eigenen Task übergeben – so
+                        # bleibt die Parallelität verbindlich begrenzt.
+                        await semaphore.acquire()
+                        task = asyncio.create_task(_handle_request(req))
+                        self._rpc_tasks.add(task)
+                        task.add_done_callback(self._rpc_tasks.discard)
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:

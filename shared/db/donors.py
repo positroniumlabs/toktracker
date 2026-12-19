@@ -19,6 +19,7 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
 
 
 from shared.db._base import _get_period_cutoff, get_db
+from shared.revenue import round_half_up
 
 WHALE_TIER_WHALE = "whale"       # >= 10,000 Coins / Diamonds (~50 € Netto)
 
@@ -192,10 +193,10 @@ def get_donor_radar_data(
             coins = int(d["total_coins"] or 0)
             d["tier"] = get_donor_tier(coins)
             d["is_cross_streamer"] = int(d["streamer_count"] or 0) >= 2
-            d["total_eur_net"] = round(float(d["total_eur_net"] or 0.0), 2)
-            d["total_usd_net"] = round(float(d["total_usd_net"] or 0.0), 2)
-            d["total_eur_gross"] = round(float(d["total_eur_gross"] or 0.0), 2)
-            d["total_usd_gross"] = round(float(d["total_usd_gross"] or 0.0), 2)
+            d["total_eur_net"] = round_half_up(float(d["total_eur_net"] or 0.0), 2)
+            d["total_usd_net"] = round_half_up(float(d["total_usd_net"] or 0.0), 2)
+            d["total_eur_gross"] = round_half_up(float(d["total_eur_gross"] or 0.0), 2)
+            d["total_usd_gross"] = round_half_up(float(d["total_usd_gross"] or 0.0), 2)
             d["is_vip"] = bool(d.get("is_vip"))
             raw_tags = d.get("tags") or ""
             d["tags"] = [t.strip() for t in raw_tags.split(",") if t.strip()]
@@ -247,7 +248,7 @@ def get_donor_radar_data(
             "cross_streamer_whales": int(kpi_row["count_cross"] or 0) if kpi_row else 0,
             "total_tracked_whales": w_count + s_count + d_count,
             "whale_coins": int(kpi_row["sum_whale_coins"] or 0) if kpi_row else 0,
-            "whale_eur_net": round(float(kpi_row["sum_whale_eur_net"] or 0.0), 2) if kpi_row else 0.0,
+            "whale_eur_net": round_half_up(float(kpi_row["sum_whale_eur_net"] or 0.0), 2) if kpi_row else 0.0,
             "total_chat_messages": total_chat,
             "vip_donors": total_vips,
         }
@@ -337,10 +338,10 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
                 "display_name": main_row["display_name"] or main_row["username"],
                 "avatar_url": avatar_url,
                 "total_coins": coins,
-                "total_eur_net": round(float(main_row["total_eur_net"] or 0.0), 2),
-                "total_usd_net": round(float(main_row["total_usd_net"] or 0.0), 2),
-                "total_eur_gross": round(float(main_row["total_eur_gross"] or 0.0), 2),
-                "total_usd_gross": round(float(main_row["total_usd_gross"] or 0.0), 2),
+                "total_eur_net": round_half_up(float(main_row["total_eur_net"] or 0.0), 2),
+                "total_usd_net": round_half_up(float(main_row["total_usd_net"] or 0.0), 2),
+                "total_eur_gross": round_half_up(float(main_row["total_eur_gross"] or 0.0), 2),
+                "total_usd_gross": round_half_up(float(main_row["total_usd_gross"] or 0.0), 2),
                 "total_gifts": int(main_row["total_gifts"] or 0),
                 "streamer_count": int(main_row["streamer_count"] or 0),
                 "first_seen": main_row["first_seen"],
@@ -372,7 +373,7 @@ def get_donor_details(username: str) -> Optional[Dict[str, Any]]:
         streamers_breakdown = []
         for sr in streamer_rows:
             sd = dict(sr)
-            sd["eur_net"] = round(float(sd["eur_net"] or 0.0), 2)
+            sd["eur_net"] = round_half_up(float(sd["eur_net"] or 0.0), 2)
             streamers_breakdown.append(sd)
 
         # Top 6 Lieblingsgeschenke
@@ -687,10 +688,10 @@ def get_recent_whale_gifts(
             coins = int(d["total_coins"] or 0)
             d["is_vip"] = bool(d.get("is_vip"))
             d["tier"] = get_donor_tier(coins)
-            d["eur_net"] = round(float(d["eur_net"] or 0.0), 2)
-            d["usd_net"] = round(float(d["usd_net"] or 0.0), 2)
-            d["eur_gross"] = round(float(d["eur_gross"] or 0.0), 2)
-            d["usd_gross"] = round(float(d["usd_gross"] or 0.0), 2)
+            d["eur_net"] = round_half_up(float(d["eur_net"] or 0.0), 2)
+            d["usd_net"] = round_half_up(float(d["usd_net"] or 0.0), 2)
+            d["eur_gross"] = round_half_up(float(d["eur_gross"] or 0.0), 2)
+            d["usd_gross"] = round_half_up(float(d["usd_gross"] or 0.0), 2)
             raw_tags = d.get("tags") or ""
             d["tags"] = [t.strip() for t in raw_tags.split(",") if t.strip()]
             alerts.append(d)
@@ -904,7 +905,7 @@ def _compute_network_loyalty_and_overlap(
                         "tier": get_donor_tier(d["total_coins"]),
                         "tags": d["tags"],
                         "total_coins": d["total_coins"],
-                        "total_net_eur": round(d["total_eur_net"], 2),
+                        "total_net_eur": round_half_up(d["total_eur_net"], 2),
                         "loyalty_score": loyalty_score,
                         "classification": classification,
                         "label": label,
@@ -938,11 +939,11 @@ def _compute_network_loyalty_and_overlap(
                             "display_name": recent_s["display_name"],
                             "avatar_url": recent_s.get("avatar_url") or "",
                             "coins": recent_coins,
-                            "eur_net": round(recent_s["eur_net"], 2),
+                            "eur_net": round_half_up(recent_s["eur_net"], 2),
                         },
                         "recent_share_percent": recent_share,
                         "shift_volume_coins": recent_coins,
-                        "shift_volume_eur": round(recent_s["eur_net"], 2),
+                        "shift_volume_eur": round_half_up(recent_s["eur_net"], 2),
                         "migration_type": "Kompletter Wechsel" if old_top_id not in d["recent_streamers"] else "Schwerpunkt-Verlagerung",
                     })
 
@@ -1044,7 +1045,7 @@ def _compute_network_loyalty_and_overlap(
 
             p_dict["top_donors"] = top_shared
             p_dict["top_shared_donors"] = top_shared
-            p_dict["shared_volume_eur"] = round(float(p_dict.get("shared_volume_eur") or 0.0), 2)
+            p_dict["shared_volume_eur"] = round_half_up(float(p_dict.get("shared_volume_eur") or 0.0), 2)
             overlap_matrix.append(p_dict)
 
         return {

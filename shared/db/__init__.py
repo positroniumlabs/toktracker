@@ -39,7 +39,13 @@ from shared.db.account_requests import (  # noqa: F401
 )
 from shared.db.alerts import (  # noqa: F401
     add_streamer_alert,
+    cleanup_old_live_alert_deliveries,
+    enqueue_live_alert_deliveries,
+    list_pending_live_alert_deliveries,
     list_streamer_alert_subscriptions,
+    mark_live_alert_delivery_failed,
+    mark_live_alert_delivery_sent,
+    mark_live_alert_delivery_skipped,
     mark_streamer_alert_notified,
     remove_streamer_alert,
 )
@@ -156,6 +162,11 @@ from shared.db.groups import (  # noqa: F401
     resolve_streamer_group,
     set_streamer_group_members,
     update_streamer_group,
+)
+from shared.db.leases import (  # noqa: F401
+    assert_streamer_lease,
+    claim_streamer_lease,
+    release_streamer_lease,
 )
 from shared.db.revenue import (  # noqa: F401
     _invalidate_profile_cache,
@@ -290,6 +301,10 @@ __all__ = [
     "SessionMismatchError",
     "ApiKeyConflictError",
     "LeaseMismatchError",
+    # F-10 Fencing-Token (Owner-ID) für Multi-Ingest-Betrieb
+    "assert_streamer_lease",
+    "claim_streamer_lease",
+    "release_streamer_lease",
     "_cutoff_clause",
     "_redis_analytics_get",
     "_redis_analytics_set",
@@ -409,6 +424,12 @@ __all__ = [
     "remove_streamer_alert",
     "list_streamer_alert_subscriptions",
     "mark_streamer_alert_notified",
+    "enqueue_live_alert_deliveries",
+    "list_pending_live_alert_deliveries",
+    "mark_live_alert_delivery_sent",
+    "mark_live_alert_delivery_failed",
+    "mark_live_alert_delivery_skipped",
+    "cleanup_old_live_alert_deliveries",
     "record_battle_start",
     "update_battle_scores",
     "record_battle_finish",

@@ -12,7 +12,7 @@ Dieses Dokument dient KI-Agenten und Entwicklern als schneller, präziser Leitfa
 - **Live-Event-Tracking**: Erfassen von Geschenken (Coins, Diamonds), Zuschauerzahlen und Stream-Status via `TikTokLive`.
 - **Finanzmetriken**: Präzise Berechnung von Brutto-Kaufwerten (Viewer-Ausgaben) und Netto-Creator-Auszahlungen in **USD ($)** und **EUR (€)**.
 - **Web-Dashboard**: Modernes Web-Interface (Jinja2, CSS, Vanilla JS) für Admins und eine schlanke öffentliche Ansicht (`/public`).
-- **Telegram-Bot Integration**: Automatisierte 24h-Reports, Streamer-Statistiken, Live-Status-Checks, Live-Alerts für einzelne Streamer in Gruppen und interaktiver 2FA-/1-Click-Login für das Web-Admin-Panel.
+- **Telegram-Bot Integration**: Automatisierte 24h-Reports, Streamer-Statistiken, Live-Status-Checks, Live-Alerts für einzelne Streamer in Privat- und Gruppenchats sowie Account-Anträge mit Einmal-Setup. Das Web-Admin-Panel nutzt lokalen Passwort-Login; Telegram-OAuth, OTP/1-Click und die Mini-App sind vollständig entfernt.
 - **Eine Datenbank-Engine**: **MariaDB / MySQL** für Dev, Tests und Produktion (kein SQLite-Laufzeitpfad, kein Dialekt-Übersetzer).
 
 ---
@@ -35,7 +35,7 @@ Dieses Dokument dient KI-Agenten und Entwicklern als schneller, präziser Leitfa
     ┌────────────────────────────────────────────────────────────────────────────┐
     │                 Redis 7 (Message-Bus, Leases & Shared State)               │
     │  - tt:events (Streams)     - tt:cmd:* (PubSub)        - tt:rpc:bot (RPC)   │
-    │  - tt:lease:* (Sharding)   - tt:diag:* (Telemetrie)   - tt:auth:* (Login)  │
+    │  - tt:lease:* (Sharding)   - tt:diag:* (Telemetrie)   - tt:alert:* (Links) │
     └────────────────────────────────────────────────────────────────────────────┘
                                            ▲
                                            │
@@ -57,19 +57,19 @@ Dieses Dokument dient KI-Agenten und Entwicklern als schneller, präziser Leitfa
 
 | Datei / Verzeichnis | Rolle & Hauptaufgaben |
 | :--- | :--- |
-| [`shared/`](./shared) | **Monorepo Shared Package**: Beinhaltet `config.py`, `schemas.py`, `contracts.py`, `auth_store.py`, `api_deps.py` (FastAPI-Auth-Dependencies), `monitor_client.py`, `bot_client.py`, `privacy.py`, `ratelimit.py`, die Chart-Renderer (`widget_chart.py`, `chart_image.py`, `chart_views.py`), die Produktversion (`version.py`, Single Source of Truth) sowie die Bus-Abstraktionen (`shared/bus/redis_bus.py`, `memory_bus.py`). |
-| [`shared/db/`](./shared/db) | **Datenbank-Paket**: `_base` (Pool, MariaDB-Verbindung, `get_db`), `schema`, `settings`, `users`, `streamers`, `groups`, `gifts`, `battles`, `donors`, `analytics`, `chat`, `web_analytics`. [`shared/database.py`](./shared/database.py) ist nur noch Re-Export-Fassade. |
+| [`shared/`](./shared) | **Monorepo Shared Package**: Beinhaltet `config.py`, `schemas.py`, `contracts.py`, `auth_store.py`, `api_deps.py` (FastAPI-Auth-Dependencies), `api_keys.py` (Parser/Scopes/Hash-Matching), `access_policy.py`, `client_ip.py`, `csv_sanitize.py`, `stream_links.py`, `monitor_client.py`, `bot_client.py`, `privacy.py`, `ratelimit.py`, die Chart-Renderer (`widget_chart.py`, `chart_image.py`, `chart_views.py`), die Produktversion (`version.py`, Single Source of Truth) sowie die Bus-Abstraktionen (`shared/bus/redis_bus.py`, `memory_bus.py`). |
+| [`shared/db/`](./shared/db) | **Datenbank-Paket**: `_base` (Pool, MariaDB-Verbindung, `get_db`), `schema`, `settings`, `users`, `streamers`, `groups`, `gifts`, `battles`, `donors`, `analytics`, `chat`, `web_analytics`, `api_keys` (Hash-CRUD), `alerts` (Abos + persistente Deliveries), `leases` (DB-Fencing) und `errors`. [`shared/database.py`](./shared/database.py) ist nur noch Re-Export-Fassade. |
 | [`services/api/`](./services/api) / [`app.py`](./app.py) | **Web-Dashboard & REST-API Service (FastAPI)**. Verwaltet Web-Routen (`/`, `/panel`, `/public`, `/login`, `/admin`), REST-API (`/api/*`), Auth und CSV-Exporte. Läuft in Produktion mit 1 Uvicorn-Worker und `uvloop` (siehe `command:` in `docker-compose.yml`). |
-| [`routers/`](./routers) | **Ausgelagerte FastAPI-Router**: `revenue`, `exports`, `system`, `access`. Sie werden in `app.py` per `include_router` registriert; Pfade und Berechtigungen bleiben unverändert. Neue fachliche Schnitte gehören hierher, nicht in `app.py`. |
+| [`routers/`](./routers) | **Ausgelagerte FastAPI-Router**: `revenue`, `exports`, `system`, `access`, `api_keys`, `alerts`, `collages` und `account_requests`. Sie werden in `app.py` per `include_router` registriert; Pfade und Berechtigungen bleiben unverändert. Neue fachliche Schnitte gehören hierher, nicht in `app.py`. |
 | [`services/ingest/`](./services/ingest) | **TikTokLive Ingest Worker**. Beinhaltet `coordinator.py`, `main.py` und `tiklive_client.py` (Bridge-Client). Überwacht TikTokLive-Streams horizontal skalierbar über Redis-Leases (`tt:lease:*`) mit automatischem Reconcile & Failover. |
 | [`services/tiklive/`](./services/tiklive) | **tiklive Webcast Bridge (Node.js 22+)**. Direkter, sign-server-freier TikTok-Webcast-Transport über `tiklive/core` (mit Cookie-Forwarding für 18+-Streams). |
-| [`services/bot/`](./services/bot) | **Telegram-Bot Service**. Läuft als geschütztes Singleton mit Leader-Lock (`tt:lock:bot:leader`). Reagiert auf Bot-Befehle und verarbeitet RPC-Anfragen (z.B. Login-Codes an Admins senden) via Redis. |
-| [`services/scheduler/`](./services/scheduler) | **TokTracker Scheduler Service**. Verwaltet wiederkehrende Aufgaben: automatischen 24h-Report, periodisches Speicherplatz-Monitoring (alle 15 Min) sowie Chat-Cleanup und Cache-Refresh. |
+| [`services/bot/`](./services/bot) | **Telegram-Bot Service**. Läuft als geschütztes Singleton mit Leader-Lock (`tt:lock:bot:leader`). Reagiert auf Bot-Befehle und verarbeitet RPC-Anfragen (z.B. Reports und Account-Setup-Nachrichten) via Redis. |
+| [`services/scheduler/`](./services/scheduler) | **TokTracker Scheduler Service**. Verwaltet wiederkehrende Aufgaben: automatischen 24h-Report, periodisches Speicherplatz-Monitoring (alle 15 Min) sowie Chat-/API-Call-/Alert-Delivery-Cleanup und Cache-Refresh. |
 | [`tiktok_service.py`](./tiktok_service.py) | **TikTok-Monitoring-Engine**. Definiert `StreamerWorker` mit WebSocket-Eventhandlern (`ConnectEvent`, `GiftEvent`, etc.), Streak-Aggregation und uvloop-Unterstützung. |
 | [`telegram_service.py`](./telegram_service.py) | **Telegram-Bot-Implementierung**. Befehlshandler, Menüs, Inline-Keyboards und Report-Formatter. |
 | [`shared/bot_format.py`](./shared/bot_format.py) | **Bot-Textsystem**. Einheitliche Eyebrows, `<pre>`-Kennzahlen, Status-Glyphen und Message-Chunking im Industrial-Stil. |
-| [`docker-compose.yml`](./docker-compose.yml) | **Produktions-Orchestrierung**. Definiert `redis`, `app` (Web/API), `tiklive` (Node-22-Bridge), `ingest` (TikTok Worker), `bot` (Telegram), `scheduler`, `db` (MariaDB), `docker-socket-proxy` (nur lesende Docker-API) sowie `nginx-proxy` und `acme-companion` (SSL). |
-| [`templates/`](./templates) | **Jinja2-HTML-Templates**: `landing.html` (öffentliche Infoseite unter `/`), `index.html` (Admin-Dashboard inkl. Streamer-Gruppen), `stats.html` (read-only Moderator-Statistiken), `access.html` (Whitelist, Anfragen & Rollen), `login.html` (Web-Login mit Telegram-2FA), `public.html` (Öffentliche Streamer-Übersicht). |
+| [`docker-compose.yml`](./docker-compose.yml) | **Produktions-Orchestrierung**. Definiert `redis`, `app` (Web/API), `tiklive` (Node-22-Bridge), `ingest` (TikTok Worker), `bot` (Telegram), `scheduler`, `db` (MariaDB), `docker-socket-proxy` (nur lesende Docker-API), `nginx-proxy`, `acme-companion` (SSL) und `nginx-cert-reloader` (Zertifikats-Reload ohne Docker-Schreib-API). |
+| [`templates/`](./templates) | **Jinja2-HTML-Templates**: `landing.html` (öffentliche Infoseite unter `/`), `index.html` (Admin-Dashboard inkl. Streamer-Gruppen), `stats.html` (read-only Moderator-Statistiken), `access.html` (Whitelist, Anfragen, Rollen & Scoped API-Keys), `login.html` (lokaler Passwort-Login und Account-Zugang), `public.html` (Öffentliche Streamer-Übersicht). |
 | [`static/`](./static) | **Frontend-Assets**: `brand.css` (Industrial-Design-System, Tokens, Dark/Light, lokale Fonts unter `static/fonts/`), `style.css` (gemeinsame App-Komponenten), `landing.css` (öffentliche Infoseite), `dashboard.js` (Dashboard-Logik, Polling, Charts), `stats.js` (read-only Statistik-Seite), `access.js`/`access.css` (Zugriffsverwaltung), `public.js` (öffentliche Tabelle). |
 
 ---
@@ -78,11 +78,11 @@ Dieses Dokument dient KI-Agenten und Entwicklern als schneller, präziser Leitfa
 
 MariaDB/MySQL ist die einzige Engine. [`shared/db/_base.py`](./shared/db/_base.py) stellt `MariaDBConnection`, `MariaDBCursor`, `MariaDBConnectionPool` und `DBRow` bereit. Alle Queries nutzen `?` als Platzhalter; `MariaDBConnection._bind_params()` setzt sie mechanisch auf `%s` um (reiner Paramstyle, keine Semantik-Übersetzung). Natives MariaDB-SQL ist Pflicht – SQLite-Konstrukte werden von [`tests/test_sql_hygiene.py`](./tests/test_sql_hygiene.py) abgewiesen.
 
-**Geldbeträge:** `usd_net`, `eur_net`, `usd_gross`, `eur_gross` (Tabellen `gift_events`, `tiktok_battles`) sind in MariaDB/MySQL als `DECIMAL(14,4)` definiert; `DBRow` normalisiert `Decimal` beim Lesen zentral zu `float`. Migration bestehender Installationen: `python migrate_money_to_decimal.py [--apply]`.
+**Geldbeträge:** `usd_net`, `eur_net`, `usd_gross`, `eur_gross` (Tabellen `gift_events`, `tiktok_battles`) sind in MariaDB/MySQL als `DECIMAL(14,4)` definiert; `DBRow` normalisiert `Decimal` beim Lesen zentral zu `float`. Die Revenue-Berechnung in `shared/revenue.py` rechnet intern mit `Decimal` und explizitem `ROUND_HALF_UP` auf vier Nachkommastellen; erst die Rückgabe/JSON-Grenze verwendet weiterhin `float`. Monetäre Display-/Report-Rundungen in Analytics, Donor-Radar, Battles, App und Telegram nutzen denselben `round_half_up()`-Helper statt Python-`round()`. Migration bestehender Installationen: `python migrate_money_to_decimal.py [--apply]`.
 
 ### Kern-Tabellen:
 1. **`streamers`**:
-   - `id`, `username`, `display_name`, `avatar_url`, `is_live`, `follower_count`, `current_viewers`, `peak_viewers`, `total_diamonds`, `is_tracking`, `auto_monitor`, `last_seen_live`.
+   - `id`, `username`, `display_name`, `avatar_url`, `is_live`, `follower_count`, `current_viewers`, `peak_viewers`, `total_diamonds`, `is_tracking`, `auto_monitor`, `last_seen_live`, `lease_owner` (optionaler DB-Fencing-Owner der aktiven Ingest-Instanz).
 2. **`stream_sessions`**:
    - `id`, `streamer_id`, `start_time`, `end_time`, `peak_viewers`, `diamonds_collected`, `status`.
 3. **`gift_events`**:
@@ -97,8 +97,10 @@ MariaDB/MySQL ist die einzige Engine. [`shared/db/_base.py`](./shared/db/_base.p
    - Many-to-Many-Gruppierung von Streamern als gemeinsamer Analyse-Scope.
    - Felder: `name` (unique), `description`, `color`, `created_at`, `updated_at`;
      Mitglieder mit `UNIQUE(group_id, streamer_id)` und Cascade-Delete.
-8. **`admin_challenges`**:
-   - Temporäre Login-Anfragen für das Web-Dashboard mit Status (`pending`, `approved`, `rejected`, `expired`).
+8. **`api_keys`**:
+   - Verwaltete benannte API-Keys mit `secret_hash` (SHA-256, niemals neues Klartext-Secret), `secret_hint`, `scopes`, `enabled`, `created_by/at` und `last_used_at`. Leerer Scope bedeutet Legacy-Vollzugriff; eine explizite Liste begrenzt auf genau diese Web-Capabilities.
+9. **`live_alert_deliveries`**:
+   - Persistente Live-Alert-Zustellung pro Abo und Session (`UNIQUE(alert_id, session_id)`) mit Event-Metadaten, `status`, `attempts`, `available_at` und Fehlertext. FLV-/HLS-URLs werden nicht in der DB gespeichert; Retries laden kurzlebige Stream-Metadaten bei Bedarf aus Redis nach.
 
 ---
 
@@ -110,13 +112,16 @@ MariaDB/MySQL ist die einzige Engine. [`shared/db/_base.py`](./shared/db/_base.p
 3. Der Worker verbindet sich mit dem TikTok-WebSocket.
 4. Bei Geschenken fängt `on_gift` die Events ab, puffert Combo-/Streak-Geschenke kurz (`_streak_watchdog_loop`) und persistiert sie über `record_gift_event()` in die Datenbank.
 5. Geht ein Streamer offline, schaltet der Supervisor in den Polling-Modus (`_supervisor_loop`), bis der Streamer wieder online geht.
-6. Bei einer neuen Live-Session veröffentlicht `on_connect` ein `live_status`-Event auf `tt:event:live_status`. Der Bot liest die Abos aus `streamer_alerts` und sendet je Chat einen Live-Alert (dedupliziert über `last_notified_session_id`).
+6. Bei einer neuen Live-Session schreibt `on_connect` zuerst idempotente Deliveries in `live_alert_deliveries` und veröffentlicht zusätzlich ein `live_status`-Event auf `tt:event:live_status`. Der Bot sendet sofort und wiederholt offene Zustellungen alle 15 Sekunden sowie beim Start; `last_notified_session_id` und der Unique-Delivery-Key verhindern Doppelalerts.
 
-### B. Telegram-Bot 2FA Web-Login
-1. Nutzer öffnet `/login` und fordert Login an.
-2. `admin_auth_manager.create_challenge()` generiert eine Challenge-ID und einen 6-stelligen Zahlencode.
-3. Der Bot sendet eine Push-Nachricht mit Inline-Buttons ("Zulassen" / "Ablehnen") an hinterlegte Telegram-Admins.
-4. Klickt ein Admin auf "Zulassen" (oder tippt der Nutzer den 6-stelligen Code ein), autorisiert das Backend die Session und setzt das Cookie `toktracker_session`.
+**F-10 DB-Fencing:** Nach dem Redis-Acquire claimt der Coordinator die Lease vor dem Worker-Start über `claim_streamer_lease()` in `streamers.lease_owner`. Gifts, Chat, Sessions, Runtime-State und Battles prüfen mit `assert_streamer_lease()` per `SELECT ... FOR UPDATE` in **derselben DB-Transaktion** wie ihr Schreibzugriff. Der Row-Lock serialisiert den Owner-Wechsel gegen laufende Alt-Commits; nach einem fremden Claim rollt `LeaseMismatchError` den alten Schreibpfad zurück. `release_streamer_lease()` löscht nur den eigenen Owner (`WHERE lease_owner = ?`). Aufrufe ohne Owner (Monolith/Bestand/manuelle API) bleiben kompatibel und unguarded.
+
+Leases werden erst nach bestätigtem Worker-Thread-Ende freigegeben. `StreamerWorker.stop()` liefert ein Bool, `stop_tracking()`/`pause_tracking()` ein Dict mit `stopped` und `stop_all()` eine Map `username -> stopped`. Bei Exception oder `stopped=False` bleiben DB-Owner und Redis-Lease erhalten; beim Shutdown läuft eine nicht bestätigte Lease kontrolliert über ihre TTL aus. Reconnect-Replays werden über `UNIQUE(event_uid)` dedupliziert; ein separates Replay-Log existiert nicht. Die Tests liegen in `tests/test_db_lease_fencing.py`, `tests/test_coordinator_fencing.py` und `tests/test_ingest_coordinator_stop.py`.
+
+### B. Lokaler Web-Login & Account-Setup
+1. Nutzer öffnet `/login` und meldet sich mit einem lokalen Konto über `POST /api/auth/password` an; das Backend setzt das HttpOnly-Cookie `toktracker_session`.
+2. Neue Konten können stattdessen unter `/account/request` einen Antrag stellen. Der optionale Einmal-Setup-Link wird über den Telegram-Bot im Privatchat ausgegeben und über `/account/setup` eingelöst.
+3. Telegram-OAuth-Widget, OTP/1-Click-Login, Login-Challenges und Mini-App-Auth sind entfernt. Deren frühere Routen liefern bewusst 404; der Bot selbst bleibt in Privat- und Gruppenchats nutzbar. Unter `/access` angelegte oder freigeschaltete `telegram_users` behalten dabei ihre bestehenden Bot-Rollen und Capabilities; entfernt wurde nur der Telegram-Web-Login.
 
 ### C. Streamer-Gruppen (Analyse-Scope)
 
@@ -137,9 +142,11 @@ CSV-Exporte (`?group_id=`). Details: [`docs/streamer-groups.md`](./docs/streamer
 Standard ist `ACCESS_GATE=whitelist`: Die Zugriffssperre in `app.py`
 (`access_gate_middleware`, Logik in `shared/access_gate.py`) lässt jede gültige,
 nicht gesperrte Session bzw. Inhaber des API-Keys durch. Öffentlich bleiben nur
-Login-Seite/Login-Endpunkte, `/static`, `/pictures`, `/api/health`, `/robots.txt`
-sowie die Mini-App-Redirects (`/app`, `/miniapp`, `/webapp`). Abgewiesene Aufrufe erzeugen keine Analytics-Einträge
-(Gate liegt außerhalb der Analytics-Middleware) und tragen `X-Robots-Tag: noindex`.
+die lokale Login-/Account-Strecke, `/static`, `/pictures`, `/api/health` und
+`/robots.txt`. Entfernte Mini-App-/Telegram-Login-Pfade werden vor dem Gate mit
+404 beantwortet und nicht auf `/login` umgeleitet. Abgewiesene Aufrufe erzeugen
+keine Analytics-Einträge (Gate liegt außerhalb der Analytics-Middleware) und
+tragen `X-Robots-Tag: noindex`.
 
 Die **feingranulare Rechte-Matrix** liegt in [`shared/permissions.py`](./shared/permissions.py):
 
@@ -150,7 +157,9 @@ Die **feingranulare Rechte-Matrix** liegt in [`shared/permissions.py`](./shared/
 | `moderator` | Zusätzlich interne Statistiken, Exporte & Systemstatus (`analytics.view`, `export.download`, `system.view`) – **keine Schreibrechte** |
 | `admin` | Alle Rechte inkl. CRM, Streamer-Verwaltung, Geschenk-Buchung, Einstellungen, Nutzerverwaltung und System-Management |
 
-API-Keys werden intern als `admin` behandelt. Endpunkte sichern sich über
+Ungescopte Legacy-API-Keys werden intern als `admin` behandelt; scoped Keys
+erhalten ausschließlich ihre explizit gespeicherten Web-Capabilities und nie
+zusätzliche Rollenrechte. Endpunkte sichern sich über
 `require_permission(<capability>)` ab; `verify_admin_or_api_key` bleibt der
 Admin-only-Fallback. Neue geschützte Endpunkte müssen ein passendes Recht
 verwenden, statt pauschal `verify_admin_or_api_key` zu nehmen.
@@ -166,8 +175,14 @@ Legacy-Env-Key wirken. Parser und konstantes Matching liegen in
 `configured_api_key_entries()` / `match_configured_api_key()` in
 [`shared/api_deps.py`](./shared/api_deps.py). Neue Prüfstellen müssen diese
 Helfer nutzen, nicht `config.api_key` direkt. Die Verwaltung liegt unter
-`/access` (Recht `api_keys.manage`, kritisch/admin-only) über
-[`routers/api_keys.py`](./routers/api_keys.py).
+`/access` (Recht `api_keys.manage`) über
+[`routers/api_keys.py`](./routers/api_keys.py). Neu angelegte verwaltete Keys
+liegen ausschließlich als SHA-256-Hash in `api_keys`; Legacy-Settings-Keys
+bleiben per Dual-Read gültig und migrieren beim Scopings/Rotieren in die
+Hash-Tabelle. `scopes=null`/leer bedeutet Vollzugriff, ein nicht-leeres Array
+vergibt genau diese Capabilities. `bot.*`, leere und unbekannte Scopes sind
+ungültig; kritische Scopes und Vollzugriff bleiben Admins beziehungsweise
+ungescopten Legacy-Keys vorbehalten.
 Details: [`docs/api-keys.md`](./docs/api-keys.md).
 
 ### Identität & zusätzliche APIs
@@ -220,6 +235,23 @@ Die dedizierte Verwaltungsoberfläche unter `/access` bündelt Whitelist, offene
 Anfragen, Sperren und die Rollen-/Rechte-Matrix. Sie erfordert
 `users.manage`; Änderungen laufen über die bestehenden Telegram-Nutzer-APIs.
 
+### Env-Admins & Break-Glass (S-10)
+
+- `TELEGRAM_ALLOWED_USERS` provisioniert numerische Env-IDs beim ersten
+  `init_db()` mit `env_admin_provisioned=0` einmalig als Admin und setzt das Flag
+  danach auf `1`. Der Telegram-Access-Check provisioniert niemals selbst Admins.
+- Danach sind Revokes und Löschungen autoritativ: weder `init_db()` noch der
+  Access-Check reaktivieren das Konto. Auch operative Warnungen verwenden nur
+  aktive Admin-Konten aus der DB, nicht mehr die rohe Env-Liste. Neue Env-IDs
+  nach der Initialprovisionierung bleiben ebenfalls pending und benötigen
+  `/allow` oder Break-Glass. Persönliche Grants/Denies gelten auch für Env-IDs.
+- Für einen dokumentierten Notfall setzt ein Operator in `settings` den Wert
+  `env_admin_break_glass` auf `1` und führt `init_db()` erneut aus (etwa über
+  einen kontrollierten Service-Neustart). Dabei werden die konfigurierten Env-IDs
+  reaktiviert oder neu angelegt, der Vorgang
+  geloggt und der Schalter anschließend wieder auf `0` gesetzt. Break-Glass ist
+  bewusst kein dauerhafter Env-Admin-Automatismus.
+
 Die öffentliche Infoseite unter `/` wird über `LANDING_PAGE_ENABLED=1`
 (Default) aktiviert und ist bewusst für alle erreichbar. Bei `0` liefert `/`
 wieder das öffentliche Live-Panel und unterliegt dem Gate. `/public` und
@@ -235,6 +267,14 @@ sind `DOMAIN_NAME=track.positronium.dev`, ein leerer `APP_BASE_PATH`,
 `APP_PUBLIC_URL=https://track.positronium.dev` und
 `TELEGRAM_WEBAPP_URL=https://track.positronium.dev/public` vorgesehen.
 `DOMAIN_NAME` steuert in Compose auch `VIRTUAL_HOST` und `LETSENCRYPT_HOST`.
+`TELEGRAM_WEBAPP_URL` ist trotz des historischen Namens nur die Basis-URL für
+normale Web-Panel-Buttons und Account-Setup-Links, kein OAuth-/Mini-App-Schalter.
+Für den Compose-Start sind außerdem eigene, URL-sichere Werte für
+`REDIS_PASSWORD` und `TIKLIVE_SHARED_SECRET` Pflicht. Redis-Passwort und
+Tiklive-Secret nicht aus Standardwerten ableiten; das Redis-Passwort nicht
+percent-encodieren, weil derselbe Wert in `requirepass` und `REDIS_URL` steht.
+Der ACME-Reload erfolgt über `nginx-cert-reloader` im PID-Namespace des Nginx-
+Containers; die Docker-API bleibt read-only.
 
 Für eine andere Installation unter einem URL-Prefix wie `/track` sind weiterhin
 nötig:
@@ -277,7 +317,7 @@ Beachte bei Änderungen an der Codebasis zwingend folgende Regeln:
 3. **API & Schemas**:
    - Neue Request/Response-Objekte in [`schemas.py`](./schemas.py) definieren.
    - API-Endpunkte in [`app.py`](./app.py) mit `require_permission(<capability>)` aus der Rechte-Matrix ([`shared/permissions.py`](./shared/permissions.py)) absichern, es sei denn, sie sind explizit öffentlich (wie `/public` oder `/api/auth/*`). `verify_admin_or_api_key` bleibt bewusster Admin-only-Fallback und ist kein Standard-Schutzmechanismus mehr.
-   - Abwärtskompatibilität: Viele Endpunkte sind sowohl unter `/api/...` als auch `/api/v1/...` registriert. Neue fachliche Endpunkte erhalten ebenfalls einen `/api/v1`-Alias; Auth-, Mini-App- und Public-Pfade bleiben unversioniert.
+   - Abwärtskompatibilität: Viele Endpunkte sind sowohl unter `/api/...` als auch `/api/v1/...` registriert. Neue fachliche Endpunkte erhalten ebenfalls einen `/api/v1`-Alias; Auth- und Public-Pfade bleiben unversioniert.
 
 4. **Fehlertoleranz**:
    - Wenn der Telegram-Bot nicht erreichbar ist (z.B. falscher Token), darf FastAPI nicht abstürzen. Das System ist fehlertolerant aufgebaut (`telegram_bot_service.start()` fängt Fehler isoliert ab).
@@ -291,7 +331,7 @@ Kurzregeln für neue Seiten:
 - Von [`templates/base.html`](./templates/base.html) erben; `brand.css` wird dort global geladen.
 - Header über `partials/app_header.html`, Footer über `partials/footer.html` einbinden – keinen eigenen Header-Markup duplizieren.
 - Nur Tokens/Komponenten aus [`static/brand.css`](./static/brand.css) verwenden. Keine Inline-Styles, Gradients, Glows oder hardcodierten Farben.
-- Dark **und** Light prüfen; die Mini-App ist eingefroren (Legacy) und bleibt dark-only.
+- Dark **und** Light prüfen; alle vorhandenen Seiten unterstützen beide Themes.
 - Sichtbare Marke ist `brand_name`/`brand_wordmark` (`TT-INTELLIGENCE`). Technische Identifier (`toktracker_session`, `toktracker_*`, Redis-/Docker-/DB-Namen) bleiben unverändert.
 - Bei CSS-/JS-Änderungen die `?v=`-Version der betroffenen Datei in den Templates erhöhen.
   Diese Asset-Token sind Datei-Cache-Buster und **unabhängig** von der Produktversion

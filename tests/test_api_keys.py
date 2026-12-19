@@ -95,7 +95,7 @@ class TestConfigApiKeyEntries(unittest.TestCase):
         cfg = AppConfig(session_secret="s" * 40, api_key="same", api_keys_raw="bot:same")
         self.assertEqual(cfg.api_key_entries, [ApiKeyEntry("bot", "same")])
 
-    def test_session_secret_uses_primary_key(self):
+    def test_session_secret_is_never_derived_from_credentials(self):
         from_legacy = AppConfig(session_secret="", telegram_bot_token="123:abc", api_key="primary")
         from_list = AppConfig(
             session_secret="",
@@ -103,7 +103,10 @@ class TestConfigApiKeyEntries(unittest.TestCase):
             api_key="",
             api_keys_raw="bot:primary",
         )
-        self.assertEqual(from_legacy.session_secret, from_list.session_secret)
+        self.assertEqual(from_legacy.session_secret_source, "ephemeral")
+        self.assertEqual(from_list.session_secret_source, "ephemeral")
+        self.assertNotEqual(from_legacy.session_secret, from_list.session_secret)
+        self.assertNotIn("primary", from_legacy.session_secret)
 
     def test_public_summary_reports_key_count(self):
         cfg = AppConfig(session_secret="s" * 40, api_key="", api_keys_raw="a:k1,b:k2")

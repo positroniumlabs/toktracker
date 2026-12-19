@@ -97,18 +97,26 @@ class TestGiftRollups(unittest.TestCase):
 
     def test_period_caches_match_raw_for_all_scope(self):
         raw = get_analytics_data(period="all", force_refresh=True)
+        raw_scoped = get_analytics_data(
+            streamer_id=self.streamer_id, period="all", force_refresh=True
+        )
 
         rebuild_period_caches()
         update_settings({"gift_rollups_ready": 1})
         invalidate_overview_cache()
         rollup = get_analytics_data(period="all", force_refresh=True)
+        rollup_scoped = get_analytics_data(
+            streamer_id=self.streamer_id, period="all", force_refresh=True
+        )
 
         self.assertEqual(
             raw["totals"]["unique_gifters"], rollup["totals"]["unique_gifters"]
         )
+        # Die Liste nur im eigenen Scope vergleichen: Globale Top-5-Grenzen
+        # sind durch andere Testdaten und Gleichstand nicht deterministisch.
         self.assertEqual(
-            [(g["sender_username"], g["total_coins"]) for g in raw["top_gifters"][:5]],
-            [(g["sender_username"], g["total_coins"]) for g in rollup["top_gifters"][:5]],
+            [(g["sender_username"], g["total_coins"]) for g in raw_scoped["top_gifters"]],
+            [(g["sender_username"], g["total_coins"]) for g in rollup_scoped["top_gifters"]],
         )
 
     def test_rollup_tracks_new_gifts(self):

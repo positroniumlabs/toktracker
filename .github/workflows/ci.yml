@@ -68,7 +68,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # S-13: Node-Version an services/tiklive/Dockerfile angleichen (node:22-alpine)
+          node-version: "22"
 
       - name: JavaScript-Syntax (node --check)
         run: |
@@ -76,6 +77,12 @@ jobs:
             case "$f" in *chart.umd.min.js) continue;; esac
             node --check "$f"
           done
+
+      - name: Tiklive-Bridge bauen (npm ci + npm run build)
+        working-directory: services/tiklive
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
 
       - name: Mypy (Typen, kuratierter Scope)
         run: mypy
@@ -96,10 +103,21 @@ jobs:
       - name: Produktions-Image bauen
         run: docker build -t toktracker:ci .
 
+      - name: Tiklive-Bridge-Image bauen (S-13)
+        run: docker build -t toktracker-tiklive:ci ./services/tiklive
+
+      - name: ACME-Companion-Layer bauen (S-12)
+        run: docker build -t toktracker-acme-companion:ci ./docker/acme-companion
+
+      - name: Cert-Reloader-Skript Syntax pruefen (S-12)
+        run: sh -n docker/nginx-cert-reloader/reload-certs.sh
+
       - name: Compose-Datei validieren
         env:
           MYSQL_ROOT_PASSWORD: ci-dummy
           MYSQL_PASSWORD: ci-dummy
+          REDIS_PASSWORD: ci-dummy
+          TIKLIVE_SHARED_SECRET: ci-dummy
           DOMAIN_NAME: ci.invalid
           SSL_EMAIL: ci@invalid
         run: docker compose config -q

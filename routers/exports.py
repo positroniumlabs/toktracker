@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 
 from shared.api_deps import require_permission
+from shared.csv_sanitize import csv_safe
 from shared.database import get_db, get_group_streamer_ids, init_db
 from shared.permissions import PERM_EXPORT_DOWNLOAD
 
@@ -113,7 +114,7 @@ async def api_export_gifts_csv(
     days: int = Query(0, ge=0, le=3650, description="Optionales Zeitfenster in Tagen (0 = alles)"),
     limit: int = Query(100_000, ge=1, le=500_000, description="Zeilen-Cap gegen RAM-/Laufzeitexplosion"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     rows, truncated = await asyncio.to_thread(
         _fetch_gift_export_rows, streamer_id, group_id, days, limit
     )
@@ -142,27 +143,27 @@ async def api_export_gifts_csv(
         ]
     )
     for r in rows:
-        writer.writerow(
-            [
-                r["id"],
-                r["created_at"],
-                r["streamer_username"],
-                r["session_id"],
-                r["sender_username"],
-                r["sender_nickname"],
-                r["is_super_fan"],
-                r["gift_id"],
-                r["gift_name"],
-                r["diamond_count"],
-                r["repeat_count"],
-                r["total_coins"],
-                r["usd_net"],
-                r["eur_net"],
-                r["usd_gross"],
-                r["eur_gross"],
-                r["source"],
-            ]
-        )
+        row = [
+            r["id"],
+            r["created_at"],
+            r["streamer_username"],
+            r["session_id"],
+            r["sender_username"],
+            r["sender_nickname"],
+            r["is_super_fan"],
+            r["gift_id"],
+            r["gift_name"],
+            r["diamond_count"],
+            r["repeat_count"],
+            r["total_coins"],
+            r["usd_net"],
+            r["eur_net"],
+            r["usd_gross"],
+            r["eur_gross"],
+            r["source"],
+        ]
+        # F-07: Jede Zelle gegen Spreadsheet-Formel-Injection entschärfen.
+        writer.writerow([csv_safe(cell) for cell in row])
 
     headers = {
         "Content-Disposition": "attachment; filename=toktracker_gifts_export.csv",
@@ -185,7 +186,7 @@ async def api_export_battles_csv(
     days: int = Query(0, ge=0, le=3650, description="Optionales Zeitfenster in Tagen (0 = alles)"),
     limit: int = Query(100_000, ge=1, le=500_000, description="Zeilen-Cap gegen RAM-/Laufzeitexplosion"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     b_rows, truncated = await asyncio.to_thread(
         _fetch_battle_export_rows, streamer_id, group_id, days, limit
     )
@@ -224,37 +225,37 @@ async def api_export_battles_csv(
         ]
     )
     for r in b_rows:
-        writer.writerow(
-            [
-                r["id"],
-                r["battle_id"],
-                r["battle_mode"] or "1v1",
-                r["streamer_username"],
-                r["streamer_score"],
-                r["teammate_username"] or "",
-                r["teammate_score"] or 0,
-                r["opponent_username"],
-                r["opponent_display_name"],
-                r["opponent_score"],
-                r["opponent2_username"] or "",
-                r["opponent2_score"] or 0,
-                r["opponent3_username"] or "",
-                r["opponent3_score"] or 0,
-                r["streamer_rank"] or 0,
-                r["started_at"],
-                r["ended_at"] or "",
-                r["duration_seconds"],
-                r["result"],
-                r["streamer_mvp_name"] or "",
-                r["streamer_mvp_score"] or 0,
-                r["opponent_mvp_name"] or "",
-                r["opponent_mvp_score"] or 0,
-                r["coins_earned"] or 0,
-                r["eur_net"] or 0.0,
-                r["usd_net"] or 0.0,
-                r["status"],
-            ]
-        )
+        row = [
+            r["id"],
+            r["battle_id"],
+            r["battle_mode"] or "1v1",
+            r["streamer_username"],
+            r["streamer_score"],
+            r["teammate_username"] or "",
+            r["teammate_score"] or 0,
+            r["opponent_username"],
+            r["opponent_display_name"],
+            r["opponent_score"],
+            r["opponent2_username"] or "",
+            r["opponent2_score"] or 0,
+            r["opponent3_username"] or "",
+            r["opponent3_score"] or 0,
+            r["streamer_rank"] or 0,
+            r["started_at"],
+            r["ended_at"] or "",
+            r["duration_seconds"],
+            r["result"],
+            r["streamer_mvp_name"] or "",
+            r["streamer_mvp_score"] or 0,
+            r["opponent_mvp_name"] or "",
+            r["opponent_mvp_score"] or 0,
+            r["coins_earned"] or 0,
+            r["eur_net"] or 0.0,
+            r["usd_net"] or 0.0,
+            r["status"],
+        ]
+        # F-07: Jede Zelle gegen Spreadsheet-Formel-Injection entschärfen.
+        writer.writerow([csv_safe(cell) for cell in row])
 
     headers = {
         "Content-Disposition": "attachment; filename=tiktok_battles_export.csv",

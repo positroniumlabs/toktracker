@@ -17,6 +17,8 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
 
 
 from shared.db._base import get_db, is_transient_db_error
+from shared.db.errors import SessionMismatchError
+from shared.db.leases import assert_streamer_lease
 from shared.db.revenue import get_revenue_profile_for_streamer
 from shared.revenue import compute_gift_revenue, normalize_profile
 
@@ -199,12 +201,24 @@ def record_gift_event(
     source: str = "tiktoklive",
     created_at: Optional[str] = None,
     revenue_profile: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+    validate_session: bool = False,
+    battle_id: Optional[int] = None,
+    lease_owner: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Persistiert ein Geschenk; wiederholt transient fehlgeschlagene Versuche.
 
     Parallele Commits desselben Workers koennen auf InnoDB-Seite mit 1020
     ("Record has changed") oder 1205/1213 abbrechen - ein frischer
     Transaktionsversuch loest das. Ohne Retry gingen Live-Geschenke verloren.
+
+    D-11: `idempotency_key` (z.B. für manuelle Gifts aus der API) wird auf den
+    vorhandenen UNIQUE(event_uid) abgebildet ("manual:<key>"), damit ein
+    Double-Submit dedupliziert wird; das Ergebnis zeigt das über `created`.
+    `validate_session=True` prüft, dass `session_id` zum Streamer gehört,
+    und wirft sonst SessionMismatchError. D-03: `battle_id` ordnet das Gift
+    stabil einem Battle zu. F-10: `lease_owner` aktiviert den Fencing-Guard
+    (assert_streamer_lease) in derselben Transaktion; ohne Owner unguarded.
     """
     last_exc: Optional[Exception] = None
     for attempt in range(3):
@@ -228,6 +242,10 @@ def record_gift_event(
                 source=source,
                 created_at=created_at,
                 revenue_profile=revenue_profile,
+                idempotency_key=idempotency_key,
+                validate_session=validate_session,
+                battle_id=battle_id,
+                lease_owner=lease_owner,
             )
         except Exception as exc:
             last_exc = exc
@@ -257,10 +275,18 @@ def _record_gift_event_once(
     source: str = "tiktoklive",
     created_at: Optional[str] = None,
     revenue_profile: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+    validate_session: bool = False,
+    battle_id: Optional[int] = None,
+    lease_owner: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
     diamond_count = max(0, int(diamond_count))
     repeat_count = max(1, int(repeat_count))
     total_coins = diamond_count * repeat_count
+
+    # D-11: optionaler Idempotency-Key für manuelle Gifts -> event_uid.
+    if not event_uid and idempotency_key:
+        event_uid = f"manual:{str(idempotency_key).strip()}"[:191]
 
     profile = revenue_profile or get_revenue_profile_for_streamer(streamer_id)
     revenue = compute_gift_revenue(total_coins, profile)
@@ -279,6 +305,23 @@ def _record_gift_event_once(
     rollup_hour = f"{normalized_ts[:13]}:00:00"
 
     with get_db() as conn:
+        # F-10 Fencing-Guard: Owner-Prüfung per SELECT ... FOR UPDATE in
+        # DERSELBEN Transaktion, VOR dem ersten Schreibzugriff. Der Row-Lock
+        # hält bis zum Commit und serialisiert gegen Owner-Wechsel (Claim).
+        # LeaseMismatchError ist nicht transient -> kein Retry, Rollback.
+        assert_streamer_lease(conn, streamer_id, lease_owner)
+
+        # D-11: Session-Zuordnung validieren (Session muss zum Streamer gehören).
+        if validate_session and session_id:
+            sess = conn.execute(
+                "SELECT streamer_id FROM stream_sessions WHERE id = ?",
+                (int(session_id),),
+            ).fetchone()
+            if not sess or int(sess["streamer_id"]) != int(streamer_id):
+                raise SessionMismatchError(
+                    f"session_id={session_id} gehört nicht zu streamer_id={streamer_id}."
+                )
+
         cur = conn.execute(
             """
             INSERT INTO gift_events (
@@ -290,9 +333,9 @@ def _record_gift_event_once(
                 revenue_profile_id, revenue_model, coin_price_usd,
                 creator_share_pct, agency_share_pct, payout_fee_pct, tax_pct,
                 fx_rate, usd_net_low, usd_net_high, eur_net_low, eur_net_high,
-                source, created_at
+                battle_id, source, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE id = id
             """,
             (
@@ -328,6 +371,7 @@ def _record_gift_event_once(
                 revenue["usd_net_high"],
                 revenue["eur_net_low"],
                 revenue["eur_net_high"],
+                int(battle_id) if battle_id else None,
                 source,
                 ts,
             ),

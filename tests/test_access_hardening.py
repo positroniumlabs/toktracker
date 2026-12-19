@@ -128,17 +128,19 @@ class TestTelegramIdOnlyAuthorization(unittest.TestCase):
         self.assertFalse(access["is_admin"])
         self.assertNotEqual(access["role"], ROLE_ADMIN)
 
-    def test_env_telegram_id_still_grants_admin(self):
-        # Numerische Env-Freigaben bleiben der legitime Administrationsweg
+    def test_env_telegram_id_without_provisioning_stays_pending(self):
+        # Der Access-Check provisioniert Env-Admins nicht mehr selbst (S-10).
+        # Initiale Admin-Rechte kommen ausschließlich aus init_db()/Break-Glass.
         with patch.object(config, "telegram_allowed_users_raw", "66100004"):
             access = check_telegram_user_access(
                 telegram_id=66100004,
                 username="ahc_env_id_admin",
                 first_name="Env ID Admin",
             )
-        self.assertTrue(access["allowed"])
-        self.assertTrue(access["is_admin"])
-        self.assertEqual(access["role"], ROLE_ADMIN)
+        self.assertFalse(access["allowed"])
+        self.assertFalse(access["is_admin"])
+        self.assertNotEqual(access["role"], ROLE_ADMIN)
+        self.assertEqual(int(access["user"]["is_allowed"]), 0)
 
 
 class TestUserManagementApiGuards(unittest.IsolatedAsyncioTestCase):

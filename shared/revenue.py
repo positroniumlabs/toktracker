@@ -7,10 +7,19 @@ Die hier berechneten Werte sind bewusst als Schätzung modelliert:
 - Der Creator-Anteil, Agency-/Payout-Abzüge und Steuern sind konfigurierbar.
 - Historische Events speichern ihre Faktoren als Snapshot, damit spätere
   Profiländerungen die Vergangenheit nicht rückwirkend verändern.
+
+Rundung (D-06): Alle Geldbeträge werden intern mit `Decimal` (aus der
+String-Repräsentation der Profilwerte, ohne Binär-Float-Artefakte) gerechnet
+und mit explizitem `ROUND_HALF_UP` auf 4 Nachkommastellen quantisiert. Das
+entspricht der MariaDB-Rundung auf den DECIMAL(14,4)-Spalten; Pythons
+Banker's-Rounding (`round()`) weicht bei exakten Halb-Fällen ab. Die
+Rückgabewerte bleiben `float`, damit DBRow-/JSON-Pfade unverändert
+funktionieren.
 """
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, Optional
 
 # Sinnvolle Defaults für ein deutsches Standardprofil.
@@ -22,6 +31,8 @@ DEFAULT_CREATOR_SHARE_UNCERTAINTY = 0.05
 DEFAULT_AGENCY_MAX = 0.10
 DEFAULT_TAX_MAX = 0.20
 DEFAULT_FX_UNCERTAINTY = 0.02
+
+_MONEY_QUANTUM = Decimal("0.0001")  # DECIMAL(14,4)
 
 
 def _float(value: Any, default: float) -> float:
@@ -35,6 +46,21 @@ def _float(value: Any, default: float) -> float:
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
+
+
+def _dec(value: Any) -> Decimal:
+    """Wandelt einen Profilwert artefaktfrei in Decimal um (via str)."""
+    return Decimal(str(value))
+
+
+def round_half_up(value: Any, places: int = 4) -> float:
+    """Rundet mit explizitem ROUND_HALF_UP (wie MariaDB ROUND()) und liefert float.
+
+    Im Gegensatz zu Pythons `round()` (Banker's Rounding auf Binär-Floats)
+    ist das Ergebnis dezimal exakt und deckt sich mit der DB-Rundung.
+    """
+    quantum = Decimal(1).scaleb(-int(places))
+    return float(Decimal(str(value)).quantize(quantum, rounding=ROUND_HALF_UP))
 
 
 def normalize_profile(profile: Optional[Dict[str, Any]]) -> Dict[str, float]:
@@ -90,47 +116,52 @@ def compute_gift_revenue(
     """
     Berechnet Brutto/Netto sowie eine realistische Bandbreite für ein Gift.
 
-    Rückgabe (alle Werte auf 4 Nachkommastellen gerundet):
+    Rückgabe (alle Werte auf 4 Nachkommastellen ROUND_HALF_UP gerundet, als
+    float für DBRow-/JSON-Kompatibilität):
     usd_net, eur_net, usd_gross, eur_gross,
     usd_net_low, usd_net_high, eur_net_low, eur_net_high
     """
-    coins = max(0, int(total_coins or 0))
+    coins = Decimal(max(0, int(total_coins or 0)))
     p = normalize_profile(profile)
 
-    coin_price = p["coin_price_usd"]
-    creator_share = p["creator_share_pct"]
-    agency = p["agency_share_pct"]
-    payout_fee = p["payout_fee_pct"]
-    tax = p["tax_pct"]
-    fx = p["fx_rate"]
+    coin_price = _dec(p["coin_price_usd"])
+    creator_share = _dec(p["creator_share_pct"])
+    agency = _dec(p["agency_share_pct"])
+    payout_fee = _dec(p["payout_fee_pct"])
+    tax = _dec(p["tax_pct"])
+    fx = _dec(p["fx_rate"])
 
+    one = Decimal(1)
     gross_usd = coins * coin_price
-    net_usd = gross_usd * creator_share * (1.0 - agency) * (1.0 - payout_fee) * (1.0 - tax)
+    net_usd = gross_usd * creator_share * (one - agency) * (one - payout_fee) * (one - tax)
     net_eur = net_usd * fx
 
-    coin_low = coin_price * (1.0 - p["coin_price_uncertainty_pct"])
-    coin_high = coin_price * (1.0 + p["coin_price_uncertainty_pct"])
-    share_low = creator_share * (1.0 - p["creator_share_uncertainty_pct"])
-    share_high = creator_share * (1.0 + p["creator_share_uncertainty_pct"])
-    agency_high = max(agency, p["agency_share_max_pct"])
-    tax_high = max(tax, p["tax_max_pct"])
-    fx_low = fx * (1.0 - p["fx_uncertainty_pct"])
-    fx_high = fx * (1.0 + p["fx_uncertainty_pct"])
+    coin_low = coin_price * (one - _dec(p["coin_price_uncertainty_pct"]))
+    coin_high = coin_price * (one + _dec(p["coin_price_uncertainty_pct"]))
+    share_low = creator_share * (one - _dec(p["creator_share_uncertainty_pct"]))
+    share_high = creator_share * (one + _dec(p["creator_share_uncertainty_pct"]))
+    agency_high = max(agency, _dec(p["agency_share_max_pct"]))
+    tax_high = max(tax, _dec(p["tax_max_pct"]))
+    fx_low = fx * (one - _dec(p["fx_uncertainty_pct"]))
+    fx_high = fx * (one + _dec(p["fx_uncertainty_pct"]))
 
-    common_low = (1.0 - payout_fee) * (1.0 - tax_high)
-    common_high = (1.0 - payout_fee) * (1.0 - tax)
-    net_usd_low = coins * coin_low * share_low * (1.0 - agency_high) * common_low
-    net_usd_high = coins * coin_high * share_high * (1.0 - agency) * common_high
+    common_low = (one - payout_fee) * (one - tax_high)
+    common_high = (one - payout_fee) * (one - tax)
+    net_usd_low = coins * coin_low * share_low * (one - agency_high) * common_low
+    net_usd_high = coins * coin_high * share_high * (one - agency) * common_high
+
+    def _money(value: Decimal) -> float:
+        return float(value.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_UP))
 
     return {
-        "usd_net": round(net_usd, 4),
-        "eur_net": round(net_eur, 4),
-        "usd_gross": round(gross_usd, 4),
-        "eur_gross": round(gross_usd * fx, 4),
-        "usd_net_low": round(net_usd_low, 4),
-        "usd_net_high": round(net_usd_high, 4),
-        "eur_net_low": round(net_usd_low * fx_low, 4),
-        "eur_net_high": round(net_usd_high * fx_high, 4),
+        "usd_net": _money(net_usd),
+        "eur_net": _money(net_eur),
+        "usd_gross": _money(gross_usd),
+        "eur_gross": _money(gross_usd * fx),
+        "usd_net_low": _money(net_usd_low),
+        "usd_net_high": _money(net_usd_high),
+        "eur_net_low": _money(net_usd_low * fx_low),
+        "eur_net_high": _money(net_usd_high * fx_high),
     }
 
 

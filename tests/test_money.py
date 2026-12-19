@@ -20,6 +20,7 @@ from shared.database import (
     record_gift_event,
     upsert_streamer,
 )
+from shared.revenue import round_half_up
 
 
 class TestPeriodCutoff(unittest.TestCase):
@@ -69,10 +70,10 @@ class TestGiftRevenue(unittest.TestCase):
 
         expected_coins = 200
         # Default-Profil: $0.0105 pro Coin, 50 % Creator-Anteil, USD->EUR 0.92
-        expected_usd_gross = round(expected_coins * 0.0105, 4)
-        expected_usd_net = round(expected_usd_gross * 0.50, 4)
-        expected_eur_net = round(expected_usd_net * 0.92, 4)
-        expected_eur_gross = round(expected_usd_gross * 0.92, 4)
+        expected_usd_gross = round_half_up(expected_coins * 0.0105, 4)
+        expected_usd_net = round_half_up(expected_usd_gross * 0.50, 4)
+        expected_eur_net = round_half_up(expected_usd_net * 0.92, 4)
+        expected_eur_gross = round_half_up(expected_usd_gross * 0.92, 4)
 
         self.assertEqual(int(event["total_coins"]), expected_coins)
         self.assertAlmostEqual(float(event["usd_net"]), expected_usd_net, places=4)

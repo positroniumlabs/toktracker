@@ -2,11 +2,11 @@
 Regressionstests für die Stop-Reihenfolge des IngestCoordinator
 (services/ingest/coordinator.py).
 
-stop() muss monitor_manager.stop_all() abwarten, BEVOR irgendein Lease
-freigegeben wird. Sonst kann eine andere Ingest-Instanz denselben Stream
-starten, während der alte Worker noch Gifts committed (Doppel-Events).
-Auch nach einem fehlerhaften Worker-Stop müssen die Leases freigegeben
-werden (gemäß tatsächlichem Code: Exception wird geloggt und verschluckt).
+stop() muss monitor_manager.stop_all() abwarten und das pro Worker gemeldete
+Thread-Ende prüfen, BEVOR irgendein Lease freigegeben wird. Sonst kann eine
+andere Ingest-Instanz denselben Stream starten, während der alte Worker noch
+Gifts committed (Doppel-Events). Bei Exception oder `stopped=False` bleiben
+DB-Owner und Lease erhalten.
 """
 
 try:  # Testumgebung (isolierte DB/Secrets) vor App-Imports setzen
@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from services.ingest.coordinator import IngestCoordinator
 from shared.contracts import PREFIX_HEARTBEAT_INGEST, PREFIX_LEASE
+from tiktok_service import StreamerMonitorManager
 
 
 class FakeBus:
@@ -77,6 +78,7 @@ class TestIngestCoordinatorStopOrder(unittest.IsolatedAsyncioTestCase):
             # Blockiert, bis der Test den Worker-Stop explizit freigibt.
             allow_stop_return.wait(timeout=10)
             order.append("stop_all:done")
+            return {}
 
         mock_mm.stop_all.side_effect = fake_stop_all
 
@@ -132,24 +134,16 @@ class TestIngestCoordinatorStopOrder(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.coordinator._running)
 
     @patch("services.ingest.coordinator.monitor_manager")
-    async def test_stop_releases_leases_even_when_worker_stop_fails(self, mock_mm):
-        """Fehler in stop_all() wird verschluckt; Leases werden trotzdem frei."""
+    async def test_stop_keeps_leases_when_worker_stop_fails(self, mock_mm):
+        """Ein Stop-Fehler darf keine Lease vorzeitig freigeben."""
         mock_mm.stop_all.side_effect = RuntimeError("worker stop failed")
 
         self._add_leases("streamer_a", "streamer_b")
 
         await self.coordinator.stop()
 
-        self.assertEqual(
-            sorted(self.bus.released_leases),
-            sorted(
-                [
-                    f"{PREFIX_LEASE}streamer_a",
-                    f"{PREFIX_LEASE}streamer_b",
-                ]
-            ),
-        )
-        self.assertEqual(self.coordinator._my_leases, set())
+        self.assertEqual(self.bus.released_leases, [])
+        self.assertEqual(self.coordinator._my_leases, {"streamer_a", "streamer_b"})
         self.assertFalse(self.coordinator._running)
         self.assertEqual(
             self.bus.deleted_keys,
@@ -157,10 +151,21 @@ class TestIngestCoordinatorStopOrder(unittest.IsolatedAsyncioTestCase):
         )
 
     @patch("services.ingest.coordinator.monitor_manager")
+    async def test_stop_releases_only_confirmed_worker_threads(self, mock_mm):
+        """Ein nach 15s noch laufender Thread hält seine Lease zurück."""
+        mock_mm.stop_all.return_value = {"streamer_a": False, "streamer_b": True}
+        self._add_leases("streamer_a", "streamer_b")
+
+        await self.coordinator.stop()
+
+        self.assertEqual(self.bus.released_leases, [f"{PREFIX_LEASE}streamer_b"])
+        self.assertEqual(self.coordinator._my_leases, {"streamer_a"})
+
+    @patch("services.ingest.coordinator.monitor_manager")
     async def test_stop_without_leases_only_stops_workers_and_deletes_heartbeat(
         self, mock_mm
     ):
-        mock_mm.stop_all.return_value = None
+        mock_mm.stop_all.return_value = {}
 
         await self.coordinator.stop()
 
@@ -177,7 +182,7 @@ class TestIngestCoordinatorStopOrder(unittest.IsolatedAsyncioTestCase):
         self, mock_mm
     ):
         """Ein fehlschlagender release_lease darf die anderen nicht verhindern."""
-        mock_mm.stop_all.return_value = None
+        mock_mm.stop_all.return_value = {}
 
         original_release = self.bus.release_lease
 
@@ -197,6 +202,52 @@ class TestIngestCoordinatorStopOrder(unittest.IsolatedAsyncioTestCase):
             self.bus.deleted_keys,
             [f"{PREFIX_HEARTBEAT_INGEST}{self.coordinator.instance_id}"],
         )
+
+    @patch("services.ingest.coordinator.monitor_manager")
+    async def test_command_stop_all_keeps_unconfirmed_leases(self, mock_mm):
+        """Das Broadcast-Kommando gibt nur bestätigt gestoppte Worker frei."""
+        mock_mm.stop_all.return_value = {"streamer_a": False, "streamer_b": True}
+        self._add_leases("streamer_a", "streamer_b")
+
+        await self.coordinator._on_command_signal({"action": "stop_all"})
+
+        self.assertEqual(self.bus.released_leases, [f"{PREFIX_LEASE}streamer_b"])
+        self.assertEqual(self.coordinator._my_leases, {"streamer_a"})
+
+    @patch("services.ingest.coordinator.monitor_manager")
+    async def test_command_stop_all_error_releases_nothing(self, mock_mm):
+        """Auch der Kommando-Pfad darf bei einem Stop-Fehler nicht freigeben."""
+        mock_mm.stop_all.side_effect = RuntimeError("worker stop failed")
+        self._add_leases("streamer_a", "streamer_b")
+
+        await self.coordinator._on_command_signal({"action": "stop_all"})
+
+        self.assertEqual(self.bus.released_leases, [])
+        self.assertEqual(self.coordinator._my_leases, {"streamer_a", "streamer_b"})
+
+
+class TestMonitorManagerStopAllResult(unittest.TestCase):
+    def test_stop_all_meldet_thread_ende_pro_username(self):
+        class FakeWorker:
+            def __init__(self, username: str, stopped: bool) -> None:
+                self.username = username
+                self.stopped = stopped
+                self.preserve_db_state: Optional[bool] = None
+
+            def stop(self, preserve_db_state: bool = False) -> bool:
+                self.preserve_db_state = preserve_db_state
+                return self.stopped
+
+        manager = StreamerMonitorManager()
+        alpha = FakeWorker("alpha", True)
+        beta = FakeWorker("beta", False)
+        manager._workers = {"alpha": alpha, "beta": beta}  # type: ignore[assignment]
+
+        result = manager.stop_all()
+
+        self.assertEqual(result, {"alpha": True, "beta": False})
+        self.assertTrue(alpha.preserve_db_state)
+        self.assertTrue(beta.preserve_db_state)
 
 
 if __name__ == "__main__":

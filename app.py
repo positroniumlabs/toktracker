@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import random
-import re
 import threading
 import time
 import urllib.parse
@@ -101,8 +100,15 @@ from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.bot_client import bot_client as telegram_bot_service
 from shared.branding import brand_context
 from shared.bus import get_bus
+from shared.client_ip import get_client_ip
 from shared.contracts import CHANNEL_SETTINGS_CHANGED
+from shared.csv_sanitize import csv_safe
 from shared.database import invalidate_settings_cache
+from shared.db.errors import (
+    InvalidStreamerIdError,
+    SessionMismatchError,
+    StreamerNotFoundError,
+)
 from shared.monitor_client import monitor_client as monitor_manager
 from shared.permissions import (
     ALL_PERMISSIONS,
@@ -137,6 +143,7 @@ from shared.permissions import (
 )
 from shared.privacy import apply_public_privacy, mask_donor_rows
 from shared.ratelimit import check_rate_limit, reset_rate_limit
+from shared.revenue import round_half_up
 from shared.version import __version__
 from system_service import get_system_health
 from telegram_service import (
@@ -205,6 +212,12 @@ async def lifespan(app_instance: FastAPI):
     )
 
     init_db()
+    if config.demo_mode:
+        with get_db() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM streamers").fetchone()[0]
+            if count == 0:
+                seed_demo_data()
+
     if config.api_only:
         if not configured_api_key_entries():
             logger.warning(
@@ -215,11 +228,6 @@ async def lifespan(app_instance: FastAPI):
             logger.warning(
                 "API_ONLY=1 und ACCESS_GATE=off – die API ist ohne API-Key öffentlich erreichbar."
             )
-
-    with get_db() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM streamers").fetchone()[0]
-        if count == 0:
-            seed_demo_data()
 
     if config.service_role in ("all", "monolith"):
         monitor_manager.set_local_manager(_raw_monitor_manager)
@@ -258,6 +266,22 @@ app = FastAPI(
     openapi_url="/openapi.json" if config.enable_api_docs else None,
 )
 
+
+@app.exception_handler(InvalidStreamerIdError)
+async def _invalid_streamer_id_handler(request: Request, exc: InvalidStreamerIdError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(StreamerNotFoundError)
+async def _streamer_not_found_handler(request: Request, exc: StreamerNotFoundError):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(SessionMismatchError)
+async def _session_mismatch_handler(request: Request, exc: SessionMismatchError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 if not config.api_only:
     app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
     if os.path.isdir(os.path.join(BASE_DIR, "pictures")):
@@ -269,17 +293,8 @@ templates.env.globals.update(brand_context())
 
 
 def _extract_client_ip(request: Request) -> str:
-    """Ermittelt die Client-IP. Proxy-Header werden nur bei TRUST_PROXY_HEADERS=1 ausgewertet."""
-    if config.trust_proxy_headers:
-        xff = request.headers.get("x-forwarded-for")
-        if xff:
-            return xff.split(",")[-1].strip()
-        x_real = request.headers.get("x-real-ip")
-        if x_real:
-            return x_real.strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "127.0.0.1"
+    """Delegiert an die einheitliche Trusted-Proxy-Auswertung (Audit F-08)."""
+    return get_client_ip(request, hops=config.trusted_proxy_hops)
 
 
 def _request_is_https(request: Optional[Request]) -> bool:
@@ -384,6 +399,52 @@ def _detect_device_type(user_agent: str) -> str:
     return "desktop"
 
 
+_SENSITIVE_QUERY_KEYS = frozenset({
+    "api_key",
+    "password",
+    "token",
+    "client_token",
+    "challenge_id",
+    "code",
+    "hash",
+    "signature",
+    "init_data",
+    "initdata",
+    "session",
+    "sessionid",
+    "secret",
+    "key",
+    "user",
+    "username",
+    "first_name",
+    "last_name",
+    "photo_url",
+})
+
+
+def _sanitized_query(query: str) -> str:
+    """Maskiert sensible Query-Werte vollständig statt nur ihre Endung."""
+    if not query:
+        return ""
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    sanitized = [
+        (key, "***" if key.casefold() in _SENSITIVE_QUERY_KEYS else value)
+        for key, value in pairs
+    ]
+    return urllib.parse.urlencode(sanitized)[:500]
+
+
+def _sanitized_referrer(value: str) -> str:
+    """Entfernt Query und Fragment aus gespeicherten Referrern."""
+    if not value:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))[:512]
+    except ValueError:
+        return ""
+
+
 @app.middleware("http")
 async def track_page_views_middleware(request: Request, call_next):
     start_time = time.time()
@@ -391,9 +452,14 @@ async def track_page_views_middleware(request: Request, call_next):
     duration_ms = (time.time() - start_time) * 1000.0
 
     path = request.url.path
-    # Kontoanträge und Einmal-Links sind sicherheitsrelevant und werden
-    # bewusst weder als Page-View noch als API-Call mit Query/Referrer gespeichert.
-    if path.startswith(("/account/", "/api/account", "/api/v1/account")):
+    # Konto-, Setup- und sämtliche Auth-Pfade werden nicht mit Query/Referrer
+    # oder IP-Metadaten protokolliert (Audit S-03).
+    if path.startswith((
+        "/account/",
+        "/api/account",
+        "/api/v1/account",
+        "/api/auth/",
+    )):
         return response
     if request.method == "GET" and not path.startswith((
         "/static", "/pictures", "/api", "/docs", "/openapi", "/redoc", "/favicon.ico"
@@ -404,7 +470,7 @@ async def track_page_views_middleware(request: Request, call_next):
             visitor_hash = hashlib.sha256(f"{client_ip}:{salt}".encode("utf-8")).hexdigest()[:20]
             ua = request.headers.get("user-agent", "")
             dev_type = _detect_device_type(ua)
-            ref = request.headers.get("referer", "")
+            ref = _sanitized_referrer(request.headers.get("referer", ""))
 
             if _should_track_analytics(f"pv:{visitor_hash}:{path}:{response.status_code}"):
                 _spawn_bg(
@@ -492,12 +558,7 @@ async def track_page_views_middleware(request: Request, call_next):
                 salt = config.session_secret or "toktracker_salt_2026"
                 ip_hash = hashlib.sha256(f"{client_ip}:{salt}".encode("utf-8")).hexdigest()[:20]
 
-                # Sensible Query-Parameter wie Passwörter/API-Keys im Log maskieren
-                q_str = str(request.url.query)
-                if q_str:
-                    q_str = re.sub(r'(api_key=[^&]{3})[^&]+', r'\1***', q_str)
-                    q_str = re.sub(r'(password=[^&]{2})[^&]+', r'\1***', q_str)
-                    q_str = re.sub(r'(token=[^&]{3})[^&]+', r'\1***', q_str)
+                q_str = _sanitized_query(str(request.url.query))
 
                 # record_api_call puffert nur noch (Queue), der Hintergrund-
                 # Writer schreibt die Einträge gebündelt in die DB.
@@ -506,7 +567,8 @@ async def track_page_views_middleware(request: Request, call_next):
                     method=request.method,
                     status_code=response.status_code,
                     response_time_ms=duration_ms,
-                    client_ip=client_ip,
+                    # Nur der gesalzenen Hash wird persistiert, niemals die Roh-IP.
+                    client_ip="",
                     ip_hash=ip_hash,
                     user_agent=ua,
                     auth_type=auth_type,
@@ -876,6 +938,18 @@ def ui_route(path: str, **kwargs: Any):
     return decorator
 
 
+def _safe_public_button_url(value: str) -> str:
+    """Erlaubt ausschließlich absolute HTTPS-Ziele für öffentliche Banner-Buttons."""
+    clean = str(value or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(clean)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return ""
+    return clean
+
+
 @ui_route("/", response_class=HTMLResponse, include_in_schema=False)
 def start_page(request: Request):
     """
@@ -914,6 +988,7 @@ def public_panel(request: Request):
     banner_btn_url = (settings.get("public_banner_btn_url") or "").strip()
     if not banner_btn_url and bot_uname:
         banner_btn_url = f"https://t.me/{bot_uname}"
+    banner_btn_url = _safe_public_button_url(banner_btn_url)
 
     public_banner = {
         "enabled": bool(settings.get("public_banner_enabled")),
@@ -1088,7 +1163,7 @@ async def admin_console(
     if normalize_role(session_payload.get("role")) != ROLE_ADMIN or is_blocked(session_payload.get("is_allowed", True)):
         return RedirectResponse(url=_redirect_for_role(session_payload.get("role")), status_code=302)
 
-    init_db()
+    await asyncio.to_thread(init_db)
     await asyncio.to_thread(monitor_manager.autostart_from_db)
     return templates.TemplateResponse(
         request=request,
@@ -1202,7 +1277,7 @@ async def site_analytics_page(
     if not has_permission(session_payload, PERM_ANALYTICS_VIEW):
         return RedirectResponse(url=_redirect_for_role(session_payload.get("role")), status_code=302)
 
-    init_db()
+    await asyncio.to_thread(init_db)
     return templates.TemplateResponse(
         request=request,
         name="site_analytics.html",
@@ -1235,7 +1310,7 @@ async def stats_page(
     if not has_permission(session_payload, PERM_ANALYTICS_VIEW):
         return RedirectResponse(url=_redirect_for_role(session_payload.get("role")), status_code=302)
 
-    init_db()
+    await asyncio.to_thread(init_db)
     return templates.TemplateResponse(
         request=request,
         name="stats.html",
@@ -1273,7 +1348,7 @@ async def donor_radar_page(
     if not has_permission(session_payload, PERM_RADAR_VIEW):
         return RedirectResponse(url=_redirect_for_role(session_payload.get("role")), status_code=302)
 
-    init_db()
+    await asyncio.to_thread(init_db)
     return templates.TemplateResponse(
         request=request,
         name="donor_radar.html",
@@ -1319,7 +1394,7 @@ async def chat_intelligence_page(
             },
         )
 
-    init_db()
+    await asyncio.to_thread(init_db)
     return templates.TemplateResponse(
         request=request,
         name="chat_intelligence.html",
@@ -1716,7 +1791,7 @@ def consolidate_live_battles(
                     "avatar_url": it["avatar_url"],
                     "score": s_score,
                     "coins_earned": c_earned,
-                    "eur_net": round(e_net, 2),
+                    "eur_net": round_half_up(e_net, 2),
                     "is_tracked": True,
                 }
 
@@ -1752,9 +1827,9 @@ def consolidate_live_battles(
 
             base_battle["participants"] = participants
             base_battle["total_coins"] = total_coins
-            base_battle["total_eur_net"] = round(total_eur, 2)
+            base_battle["total_eur_net"] = round_half_up(total_eur, 2)
             base_battle["coins_earned"] = total_coins
-            base_battle["eur_net"] = round(total_eur, 2)
+            base_battle["eur_net"] = round_half_up(total_eur, 2)
 
             # Abwärtskompatible Felder für ältere Templates
             if len(participants) > 0:
@@ -1797,7 +1872,7 @@ def consolidate_live_battles(
             s1_eur = float(b1.get("eur_net", 0.0) or 0.0)
             s2_eur = float(b2.get("eur_net", 0.0) or 0.0)
             tot_coins = s1_coins + s2_coins
-            tot_eur = round(s1_eur + s2_eur, 2)
+            tot_eur = round_half_up(s1_eur + s2_eur, 2)
 
             score1 = b1.get("streamer_score", 0) or 0
             score2 = b2.get("streamer_score", 0) or 0
@@ -1880,7 +1955,7 @@ async def api_public_battles(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     data = await asyncio.to_thread(
         get_battles_list,
         streamer_id=streamer_id,
@@ -1901,7 +1976,8 @@ async def api_public_battles(
         streamer_map,
         filter_streamer_id=streamer_id,
     )
-    return data
+    settings = await asyncio.to_thread(get_settings)
+    return apply_public_privacy(data, bool(settings.get("public_show_donors")))
 
 
 @app.get(
@@ -1913,8 +1989,10 @@ async def api_public_battle_stats(
     streamer_id: Optional[int] = Query(None, description="Streamer-ID"),
     period: str = Query("24h", description="all | today | 24h | 7d | 30d"),
 ):
-    init_db()
-    return await asyncio.to_thread(get_battle_stats, streamer_id=streamer_id, period=period)
+    await asyncio.to_thread(init_db)
+    data = await asyncio.to_thread(get_battle_stats, streamer_id=streamer_id, period=period)
+    settings = await asyncio.to_thread(get_settings)
+    return apply_public_privacy(data, bool(settings.get("public_show_donors")))
 
 
 @app.get(
@@ -1946,7 +2024,7 @@ async def api_v1_daily_report(
     hours: int = Query(24, ge=1, le=720, description="Auswertungszeitraum in Stunden (Standard: 24h)"),
     only_active: bool = Query(False, description="Wenn True, nur Streamer mit Einnahmen > 0 im Zeitraum"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     # Report-Erzeugung aggregiert ALLE Streamer (DB) plus Redis-Diagnosen -
     # blockierend, gehoert vom Event-Loop weg.
     report_data = await asyncio.to_thread(generate_full_report_data, hours=hours, only_active=only_active)
@@ -1963,7 +2041,7 @@ async def api_v1_telegram_send_report(
     hours: int = Query(24, ge=1, le=720),
     chat_id: Optional[str] = Query(None, description="Optionale Ziel-Chat-ID (sonst TELEGRAM_CHAT_ID aus .env)"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     res = await telegram_bot_service.send_report_now(chat_id=chat_id, hours=hours)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Senden fehlgeschlagen"))
@@ -2012,7 +2090,7 @@ async def api_live_streamers():
     Wird vom Telegram-Bot für ``/live`` genutzt. Der Bot fällt bei nicht
     erreichbarer API auf die lokale Datenbank zurück.
     """
-    init_db()
+    await asyncio.to_thread(init_db)
     streamers = await asyncio.to_thread(get_live_streamers)
     return {
         "count": len(streamers),
@@ -2120,7 +2198,7 @@ async def api_site_analytics_api_calls(
     period: str = Query("today", description="all | today | 24h | 7d | 30d"),
     only_external: bool = Query(True, description="Nur externe API-Calls oder alle protokollieren"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     return await asyncio.to_thread(get_api_analytics_overview, period=period, only_external=only_external)
 
 
@@ -2146,7 +2224,7 @@ async def api_donor_radar(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     data = await asyncio.to_thread(
         get_donor_radar_data,
         period=period,
@@ -2174,7 +2252,7 @@ async def api_donor_radar(
     dependencies=[Depends(verify_radar_access)],
 )
 async def api_donor_detail(username: str):
-    init_db()
+    await asyncio.to_thread(init_db)
     details = await asyncio.to_thread(get_donor_details, username)
     if not details:
         raise HTTPException(status_code=404, detail="Spender nicht gefunden")
@@ -2194,7 +2272,7 @@ async def api_donor_detail(username: str):
     dependencies=[Depends(verify_radar_write_access)],
 )
 async def api_update_donor_crm(username: str, req: DonorCRMUpdateRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     res = await asyncio.to_thread(
         save_donor_crm,
         username=username,
@@ -2218,7 +2296,7 @@ async def api_update_donor_crm(username: str, req: DonorCRMUpdateRequest):
     dependencies=[Depends(verify_radar_write_access)],
 )
 async def api_toggle_donor_vip(username: str):
-    init_db()
+    await asyncio.to_thread(init_db)
     res = await asyncio.to_thread(toggle_donor_vip, username)
     return {"ok": True, "data": res}
 
@@ -2240,7 +2318,7 @@ async def api_whale_alerts(
     after_id: Optional[int] = Query(None, description="Nur Geschenke mit ID > after_id abrufen"),
     limit: int = Query(20, ge=1, le=100),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     alerts = await asyncio.to_thread(
         get_recent_whale_gifts,
         min_coins=min_coins,
@@ -2266,7 +2344,7 @@ async def api_loyalty_and_overlap(
     min_coins: int = Query(50, ge=1, description="Mindestmünzen für Frontenwechsler"),
     days_recent: int = Query(14, ge=1, le=90, description="Zeitfenster für die aktuelle Periode in Tagen"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     data = await asyncio.to_thread(
         get_network_loyalty_and_overlap,
         min_coins=min_coins,
@@ -2301,7 +2379,7 @@ async def api_chat_logs(
     offset: int = Query(0, ge=0),
     include_total: bool = Query(False, description="Gesamtzahl berechnen"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     clean_uname = username if isinstance(username, str) else None
     clean_search = search if isinstance(search, str) else None
     clean_order = order_dir if isinstance(order_dir, str) else "DESC"
@@ -2353,7 +2431,7 @@ async def api_chat_intelligence_sessions(
     limit: int = Query(60, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     sessions = await asyncio.to_thread(
         get_stream_sessions,
         streamer_id=streamer_id,
@@ -2385,7 +2463,7 @@ async def api_chat_intelligence_analysis(
     limit_phrases: int = Query(30, ge=5, le=100),
     limit_emojis: int = Query(25, ge=5, le=50),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     analysis = await asyncio.to_thread(
         get_chat_analysis,
         streamer_id=streamer_id,
@@ -2425,7 +2503,7 @@ async def api_chat_intelligence_export(
     only_whales: bool = Query(False, description="Nur Wale/VIPs"),
     format: str = Query("csv", description="csv | txt | json"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     rows = await asyncio.to_thread(
         get_chat_export_data,
         streamer_id=streamer_id,
@@ -2463,9 +2541,10 @@ async def api_chat_intelligence_export(
     else:
         output = io.StringIO()
         writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL)
-        writer.writerow(["ID", "Timestamp", "Streamer", "SessionID", "UserID", "Username", "Nickname", "IsWhale", "WhaleTier", "Message"])
+        header = ["ID", "Timestamp", "Streamer", "SessionID", "UserID", "Username", "Nickname", "IsWhale", "WhaleTier", "Message"]
+        writer.writerow([csv_safe(cell) for cell in header])
         for r in rows:
-            writer.writerow([
+            row = [
                 r.get("id"),
                 r.get("created_at"),
                 r.get("streamer_username"),
@@ -2476,7 +2555,8 @@ async def api_chat_intelligence_export(
                 1 if r.get("is_whale") else 0,
                 r.get("whale_tier") or "",
                 r.get("comment"),
-            ])
+            ]
+            writer.writerow([csv_safe(cell) for cell in row])
         content = output.getvalue()
         return Response(
             content=content,
@@ -2496,7 +2576,7 @@ async def api_get_battles(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     await asyncio.to_thread(monitor_manager.autostart_from_db)
     data = await asyncio.to_thread(
         get_battles_list,
@@ -2528,7 +2608,7 @@ async def api_get_battle_stats(
     streamer_id: Optional[int] = Query(None, description="Streamer-ID"),
     period: str = Query("all", description="all | today | 24h | 7d | 30d"),
 ):
-    init_db()
+    await asyncio.to_thread(init_db)
     await asyncio.to_thread(monitor_manager.autostart_from_db)
     return await asyncio.to_thread(get_battle_stats, streamer_id=streamer_id, period=period)
 
@@ -2536,7 +2616,7 @@ async def api_get_battle_stats(
 @app.get("/api/battles/{battle_id}", tags=["TikTok Battles"], dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))])
 @app.get("/api/v1/battles/{battle_id}", tags=["TikTok Battles"], dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))])
 async def api_get_battle_detail(battle_id: int):
-    init_db()
+    await asyncio.to_thread(init_db)
     battle = await asyncio.to_thread(get_battle_details, battle_id, include_raw=True, include_gifts=True)
     if not battle:
         raise HTTPException(status_code=404, detail="Battle nicht gefunden")
@@ -2624,7 +2704,7 @@ def _group_http_error(exc: ValueError) -> HTTPException:
 @app.get("/api/streamer-groups", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))])
 @app.get("/api/v1/streamer-groups", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_ANALYTICS_VIEW))])
 async def api_list_streamer_groups():
-    init_db()
+    await asyncio.to_thread(init_db)
     groups = await asyncio.to_thread(list_streamer_groups)
     return {"ok": True, "count": len(groups), "groups": groups}
 
@@ -2632,7 +2712,7 @@ async def api_list_streamer_groups():
 @app.post("/api/streamer-groups", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 @app.post("/api/v1/streamer-groups", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 async def api_create_streamer_group(payload: StreamerGroupCreateRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     try:
         group = await asyncio.to_thread(
             create_streamer_group,
@@ -2649,7 +2729,7 @@ async def api_create_streamer_group(payload: StreamerGroupCreateRequest):
 @app.put("/api/streamer-groups/{group_id}", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 @app.put("/api/v1/streamer-groups/{group_id}", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 async def api_update_streamer_group(group_id: int, payload: StreamerGroupUpdateRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     if not await asyncio.to_thread(get_streamer_group, group_id):
         raise HTTPException(status_code=404, detail="Gruppe nicht gefunden")
     try:
@@ -2668,7 +2748,7 @@ async def api_update_streamer_group(group_id: int, payload: StreamerGroupUpdateR
 @app.delete("/api/streamer-groups/{group_id}", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 @app.delete("/api/v1/streamer-groups/{group_id}", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 async def api_delete_streamer_group(group_id: int):
-    init_db()
+    await asyncio.to_thread(init_db)
     deleted = await asyncio.to_thread(delete_streamer_group, group_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Gruppe nicht gefunden")
@@ -2678,7 +2758,7 @@ async def api_delete_streamer_group(group_id: int):
 @app.put("/api/streamer-groups/{group_id}/members", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 @app.put("/api/v1/streamer-groups/{group_id}/members", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 async def api_set_streamer_group_members(group_id: int, payload: StreamerGroupMembersRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     if not await asyncio.to_thread(get_streamer_group, group_id):
         raise HTTPException(status_code=404, detail="Gruppe nicht gefunden")
     streamer_ids = await asyncio.to_thread(
@@ -2691,7 +2771,7 @@ async def api_set_streamer_group_members(group_id: int, payload: StreamerGroupMe
 @app.post("/api/streamers", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 @app.post("/api/v1/streamers", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_STREAMERS_MANAGE))])
 async def api_add_streamer(payload: StreamerCreateRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     username = payload.username.strip().lstrip("@").lower()
     if not username:
         raise HTTPException(status_code=400, detail="Bitte einen gültigen TikTok @username eingeben.")
@@ -2779,7 +2859,7 @@ def api_delete_streamer(identifier: str):
 @app.post("/api/gifts", tags=["Dashboard & Data"], dependencies=[Depends(require_permission(PERM_GIFTS_BOOK))])
 @app.post("/api/v1/gifts", tags=["Telegram Bot API"], dependencies=[Depends(require_permission(PERM_GIFTS_BOOK))])
 async def api_record_gift(payload: GiftCreateRequest):
-    init_db()
+    await asyncio.to_thread(init_db)
     streamer_id = payload.streamer_id
     if not streamer_id and payload.username:
         s = await asyncio.to_thread(upsert_streamer, username=payload.username)
@@ -2800,6 +2880,9 @@ async def api_record_gift(payload: GiftCreateRequest):
         diamond_count=payload.diamond_count,
         repeat_count=payload.repeat_count,
         source=payload.source,
+        session_id=payload.session_id,
+        idempotency_key=f"{int(streamer_id)}:{payload.idempotency_key}",
+        validate_session=True,
     )
     return {"ok": True, "created": created, "event": event}
 

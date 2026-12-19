@@ -242,9 +242,11 @@ class ReconnectPolicy:
 
 from config import config  # noqa: E402
 from database import (  # noqa: E402
+    LeaseMismatchError,
     batch_record_chat_messages,
     cleanup_old_chat_messages,
     end_stream_session,
+    enqueue_live_alert_deliveries,
     get_active_stream_session,
     get_auto_monitor_streamers,
     get_donor_tier,
@@ -803,9 +805,16 @@ class StreamerWorker:
         streamer_id: int,
         username: str,
         auto_reconnect: bool = True,
+        lease_owner: Optional[str] = None,
     ) -> None:
         self.streamer_id = streamer_id
         self.username = username.strip().lstrip("@").lower()
+        # F-10: Owner-ID (Ingest-Instanz) der Redis-Lease. Mit gesetztem Owner
+        # laufen alle Schreibcommits dieses Workers durch den DB-Fencing-Guard
+        # (assert_streamer_lease in derselben Transaktion); ohne Owner
+        # (Monolith/Bestand) bleibt der Worker unguarded.
+        self.lease_owner: Optional[str] = lease_owner
+        self._lease_lost = False
         self.diag = WorkerDiagnostics(
             streamer_id=streamer_id,
             username=self.username,
@@ -865,6 +874,48 @@ class StreamerWorker:
 
     def is_alive(self) -> bool:
         return bool(self._thread and self._thread.is_alive() and not self._stop_event.is_set())
+
+    def _on_lease_lost(self, exc: BaseException) -> None:
+        """F-10: Der DB-Fencing-Guard hat einen Commit abgelehnt -> Owner verloren.
+
+        Die DB verhindert den Schreibcommit bereits atomar (Rollback vor dem
+        ersten Schreiben). Der Worker beendet sich zusätzlich selbst, statt im
+        Reconnect-/Retry-Loop weiterzulaufen und Fehler zu spammen. Das Stoppen
+        geschieht nur über das Stop-Event (kein Join aus dem eigenen Thread);
+        der Coordinator gibt die Lease erst nach bestätigtem Worker-Stopp frei.
+        """
+        with self._lock:
+            if self._lease_lost:
+                return
+            self._lease_lost = True
+        self._log(
+            "WARNING",
+            f"DB-Fencing aktiv – Lease-Owner verloren ({exc}). Worker beendet sich.",
+        )
+        self._stop_event.set()
+        with self._lock:
+            if self.diag.state != "stopped":
+                self.diag.state = "stopped"
+            client = self._client
+            loop = self._loop
+        if client is not None and loop is not None and loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(client.disconnect(), loop)
+            except Exception:
+                pass
+
+    def _update_runtime_state(self, **kwargs: Any) -> None:
+        """update_streamer_runtime_state mit eigenem Lease-Owner (F-10).
+
+        LeaseMismatchError wird zentral abgefangen und löst das Selbst-Ende des
+        Workers aus (_on_lease_lost); andere Fehler propagieren wie bisher.
+        """
+        try:
+            update_streamer_runtime_state(
+                self.username, lease_owner=self.lease_owner, **kwargs
+            )
+        except LeaseMismatchError as exc:
+            self._on_lease_lost(exc)
 
     def get_snapshot(self) -> Dict[str, Any]:
         now_mono = time.monotonic()
@@ -931,12 +982,18 @@ class StreamerWorker:
             )
             self._thread.start()
 
-    def stop(self, preserve_db_state: bool = False) -> None:
+    def stop(self, preserve_db_state: bool = False) -> bool:
         """
         Stoppt den Worker.
         - `preserve_db_state=False` (Manueller Stop durch Nutzer): Deaktiviert `is_tracking` und `auto_monitor` in der DB.
         - `preserve_db_state=True` (Server-Shutdown / Restart): Lässt `auto_monitor` und `is_tracking` in der DB unverändert,
           damit der Streamer beim nächsten Programmstart automatisch wieder aufgezeichnet wird.
+
+        Rückgabe: True, wenn der Worker-Thread bestätigt beendet ist (bzw. nie
+        lief). False, wenn der Thread nach dem Join (15s) noch lebt oder der
+        Stopp aus dem Worker-Thread selbst erfolgt – der Aufrufer (Coordinator)
+        darf die Lease dann NICHT freigeben und versucht es im nächsten Zyklus
+        erneut (F-10).
         """
         with self._lock:
             self._preserve_db_state = preserve_db_state
@@ -954,27 +1011,50 @@ class StreamerWorker:
 
         # Dem Worker-Thread die Chance geben, selbst sauber aufzuräumen. Das
         # verhindert Races mit laufenden Handlern (Streaks/Chat/Session).
-        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=15.0)
+        stopped = True
+        if thread is not None and thread is not threading.current_thread():
+            if thread.is_alive():
+                thread.join(timeout=15.0)
+            stopped = not thread.is_alive()
+        elif thread is threading.current_thread():
+            # Selbst-Stopp aus dem Worker-Thread: Der Thread beendet sich erst
+            # nach der Rückkehr aus stop(). Als "noch laufend" melden, damit
+            # der Coordinator die Lease nicht vorzeitig freigibt.
+            stopped = False
 
         self._cleanup_runtime_state()
 
-        if preserve_db_state:
-            update_streamer_runtime_state(
+        # F-10: Die finalen Runtime-State-Schreibzugriffe laufen mit dem
+        # eigenen Lease-Owner durch den Fencing-Guard. Ist der Worker zwischen-
+        # zeitig gefencet worden (anderer Owner hat geclaimt), dürfen sie nicht
+        # mehr schreiben – der neue Owner verwaltet den Zustand. Der Stopp
+        # selbst gilt davon unberührt als erfolgreich.
+        try:
+            if preserve_db_state:
+                update_streamer_runtime_state(
+                    self.username,
+                    is_live=False,
+                    current_viewers=0,
+                    lease_owner=self.lease_owner,
+                )
+                self._log("INFO", "Worker für Server-Stopp angehalten (Auto-Start bleibt in DB aktiv).")
+            else:
+                update_streamer_runtime_state(
+                    self.username,
+                    is_live=False,
+                    is_tracking=False,
+                    auto_monitor=False,
+                    current_viewers=0,
+                    lease_owner=self.lease_owner,
+                )
+                self._log("INFO", "Worker manuell gestoppt (Auto-Start deaktiviert).")
+        except LeaseMismatchError as exc:
+            logger.info(
+                "[@%s] Worker ist gefencet – finales Runtime-State-Update übersprungen: %s",
                 self.username,
-                is_live=False,
-                current_viewers=0,
+                exc,
             )
-            self._log("INFO", "Worker für Server-Stopp angehalten (Auto-Start bleibt in DB aktiv).")
-        else:
-            update_streamer_runtime_state(
-                self.username,
-                is_live=False,
-                is_tracking=False,
-                auto_monitor=False,
-                current_viewers=0,
-            )
-            self._log("INFO", "Worker manuell gestoppt (Auto-Start deaktiviert).")
+        return stopped
 
     def _end_active_session(self) -> None:
         """Beendet die aktive Stream-Session, falls vorhanden (idempotent)."""
@@ -993,7 +1073,9 @@ class StreamerWorker:
                 session_id = None
         if session_id:
             try:
-                end_stream_session(self.streamer_id, session_id)
+                end_stream_session(self.streamer_id, session_id, lease_owner=self.lease_owner)
+            except LeaseMismatchError as exc:
+                self._on_lease_lost(exc)
             except Exception as exc:
                 logger.debug("[@%s] Session-Ende fehlgeschlagen: %s", self.username, exc)
 
@@ -1028,18 +1110,31 @@ class StreamerWorker:
         finally:
             self._cleanup_runtime_state()
 
-            if self._preserve_db_state:
-                update_streamer_runtime_state(
+            # F-10: finale Runtime-State-Schreibzugriffe mit eigenem Owner durch
+            # den Fencing-Guard; bei Fencing (LeaseMismatchError) darf der
+            # Worker nicht mehr schreiben – der Thread beendet sich trotzdem
+            # sauber, statt mit einer Exception im finally zu scheitern.
+            try:
+                if self._preserve_db_state:
+                    update_streamer_runtime_state(
+                        self.username,
+                        is_live=False,
+                        current_viewers=0,
+                        lease_owner=self.lease_owner,
+                    )
+                else:
+                    update_streamer_runtime_state(
+                        self.username,
+                        is_live=False,
+                        is_tracking=False if not self.diag.auto_reconnect else None,
+                        current_viewers=0,
+                        lease_owner=self.lease_owner,
+                    )
+            except LeaseMismatchError as exc:
+                logger.info(
+                    "[@%s] Worker ist gefencet – finales Runtime-State-Update übersprungen: %s",
                     self.username,
-                    is_live=False,
-                    current_viewers=0,
-                )
-            else:
-                update_streamer_runtime_state(
-                    self.username,
-                    is_live=False,
-                    is_tracking=False if not self.diag.auto_reconnect else None,
-                    current_viewers=0,
+                    exc,
                 )
             with self._lock:
                 self._client = None
@@ -1180,8 +1275,7 @@ class StreamerWorker:
             self._log("INFO", f"Prüfe Live-Status & verbinde mit TikTok Webcast{auth_hint}...")
 
             await asyncio.to_thread(
-                update_streamer_runtime_state,
-                self.username,
+                self._update_runtime_state,
                 is_tracking=True,
                 auto_monitor=self.diag.auto_reconnect,
             )
@@ -1285,8 +1379,8 @@ class StreamerWorker:
                     next_delay = policy.delay(failures)
                 elif self._live_ended:
                     self._end_active_session()
-                    update_streamer_runtime_state(
-                        self.username, is_live=False, current_viewers=0
+                    self._update_runtime_state(
+                        is_live=False, current_viewers=0
                     )
                     with self._lock:
                         self.diag.state = "polling_offline"
@@ -1307,6 +1401,12 @@ class StreamerWorker:
                     next_delay = policy.delay(failures)
 
             except Exception as exc:
+                # F-10: Ein LeaseMismatchError aus einem guarded Schreibzugriff
+                # darf nicht als Disconnect-Grund weiterverarbeitet werden –
+                # der Worker ist gefencet und beendet sich über _on_lease_lost.
+                if isinstance(exc, LeaseMismatchError):
+                    self._on_lease_lost(exc)
+                    break
                 connection_failed = True
                 if use_tiklive and transport_mode == "hybrid" and isinstance(
                     exc, (TikliveBridgeError, OSError, websockets.WebSocketException, TimeoutError)
@@ -1354,8 +1454,7 @@ class StreamerWorker:
                             self.diag.current_viewers = 0
                             self.diag.last_error = ""
                             self.diag.reconnect_attempts = 0
-                        update_streamer_runtime_state(
-                            self.username,
+                        self._update_runtime_state(
                             is_live=False,
                             is_tracking=self.diag.auto_reconnect,
                             current_viewers=0,
@@ -1425,8 +1524,7 @@ class StreamerWorker:
                     next_delay = policy.delay(failures)
 
                 await asyncio.to_thread(
-                    update_streamer_runtime_state,
-                    self.username,
+                    self._update_runtime_state,
                     is_live=False,
                     current_viewers=0,
                     last_error=err_text[:240],
@@ -1611,12 +1709,17 @@ class StreamerWorker:
                     self._log("ERROR", f"{label}-Flush fehlgeschlagen (Watchdog läuft weiter): {exc}")
 
     def _persist_viewer_stats(self, viewers: int, session_id: Optional[int]) -> None:
-        try:
-            update_streamer_runtime_state(self.username, current_viewers=viewers)
-            if session_id:
-                update_stream_session_metrics(session_id, viewer_count=viewers)
-        except Exception as exc:
-            logger.debug("[@%s] Fehler beim Persistieren der Zuschauerzahlen: %s", self.username, exc)
+        # F-10: beide Schreibzugriffe mit eigenem Lease-Owner guarded.
+        self._update_runtime_state(current_viewers=viewers)
+        if session_id:
+            try:
+                update_stream_session_metrics(
+                    session_id, viewer_count=viewers, lease_owner=self.lease_owner
+                )
+            except LeaseMismatchError as exc:
+                self._on_lease_lost(exc)
+            except Exception as exc:
+                logger.debug("[@%s] Fehler beim Persistieren der Zuschauerzahlen: %s", self.username, exc)
 
     async def _publish_live_status_event(
         self,
@@ -1629,7 +1732,7 @@ class StreamerWorker:
         flv_url: str = "",
         hls_url: str = "",
     ) -> None:
-        """Meldet einen neuen Live-Stream an den Bot (Redis PubSub)."""
+        """Persistiert Live-Alert-Deliveries und meldet den Stream zusätzlich per PubSub."""
         payload = {
             "type": EVENT_LIVE_STATUS,
             "streamer_id": int(self.streamer_id),
@@ -1643,6 +1746,12 @@ class StreamerWorker:
             "flv_url": flv_url or "",
             "hls_url": hls_url or "",
         }
+        try:
+            await asyncio.to_thread(enqueue_live_alert_deliveries, payload)
+        except Exception as exc:
+            # Der Bot versucht beim PubSub-Empfang erneut zu enqueuen; der Fehler
+            # darf den immediaten Pfad nicht still verschwinden lassen.
+            self._log("ERROR", f"Live-Alert-Delivery konnte nicht persistiert werden: {exc}")
         try:
             bus = get_bus()
             if flv_url or hls_url:
@@ -1700,12 +1809,19 @@ class StreamerWorker:
                         avatar_url = urls[0]
 
         active_before = await asyncio.to_thread(get_active_stream_session, self.streamer_id)
-        session_id = await asyncio.to_thread(
-            start_stream_session,
-            streamer_id=self.streamer_id,
-            room_id=room_id,
-            title=title,
-        )
+        # F-10: Session-Start mit eigenem Lease-Owner guarded; bei Fencing
+        # beendet sich der Worker über _on_lease_lost, statt weiter zu committen.
+        try:
+            session_id = await asyncio.to_thread(
+                start_stream_session,
+                streamer_id=self.streamer_id,
+                room_id=room_id,
+                title=title,
+                lease_owner=self.lease_owner,
+            )
+        except LeaseMismatchError as exc:
+            self._on_lease_lost(exc)
+            return
         is_new_session = (
             active_before is None
             or int(active_before.get("id") or 0) != int(session_id)
@@ -1735,8 +1851,7 @@ class StreamerWorker:
                 self._completed_final_uids.clear()
 
         await asyncio.to_thread(
-            update_streamer_runtime_state,
-            self.username,
+            self._update_runtime_state,
             is_live=True,
             is_tracking=True,
             room_id=room_id,
@@ -1826,8 +1941,7 @@ class StreamerWorker:
             self.diag.current_viewers = 0
             self.diag.last_disconnect_reason = DisconnectReason.STREAM_END.value
         await asyncio.to_thread(
-            update_streamer_runtime_state,
-            self.username,
+            self._update_runtime_state,
             is_live=False,
             current_viewers=0,
         )
@@ -1842,8 +1956,7 @@ class StreamerWorker:
             if not self.diag.last_disconnect_reason:
                 self.diag.last_disconnect_reason = "disconnect_event"
         await asyncio.to_thread(
-            update_streamer_runtime_state,
-            self.username,
+            self._update_runtime_state,
             is_live=False,
             current_viewers=0,
         )
@@ -2005,6 +2118,8 @@ class StreamerWorker:
                 self._mark_frame()
                 try:
                     self._handle_battle_event(event)
+                except LeaseMismatchError as exc:
+                    self._on_lease_lost(exc)
                 except Exception as exc:
                     self._log("ERROR", f"Fehler bei LinkMicBattleEvent-Verarbeitung: {exc}")
 
@@ -2014,6 +2129,8 @@ class StreamerWorker:
                 self._mark_frame()
                 try:
                     self._handle_armies_event(event)
+                except LeaseMismatchError as exc:
+                    self._on_lease_lost(exc)
                 except Exception as exc:
                     self._log("ERROR", f"Fehler bei LinkMicArmiesEvent-Verarbeitung: {exc}")
 
@@ -2454,6 +2571,7 @@ class StreamerWorker:
                 opponent3_username=matchup.get("opponent3_username", ""),
                 opponent3_display_name=matchup.get("opponent3_display_name", ""),
                 opponent3_avatar_url=matchup.get("opponent3_avatar_url", ""),
+                lease_owner=self.lease_owner,
             )
 
             with self._lock:
@@ -2583,6 +2701,7 @@ class StreamerWorker:
                     opponent3_display_name=matchup.get("opponent3_display_name", ""),
                     opponent3_avatar_url=matchup.get("opponent3_avatar_url", ""),
                     streamer_rank=computed_rank,
+                    lease_owner=self.lease_owner,
                 )
 
             record_battle_finish(
@@ -2601,6 +2720,7 @@ class StreamerWorker:
                 opponent3_score=op3_score,
                 streamer_rank=computed_rank,
                 battle_mode=b_mode,
+                lease_owner=self.lease_owner,
             )
 
             with self._lock:
@@ -2650,6 +2770,7 @@ class StreamerWorker:
                 opponent_mvp_name=army_data["opponent_mvp_name"] or None,
                 opponent_mvp_score=army_data["opponent_mvp_score"] or None,
                 opponent_mvp_avatar=army_data["opponent_mvp_avatar"] or None,
+                lease_owner=self.lease_owner,
             )
 
     def _handle_armies_event(self, event: Any) -> None:
@@ -2692,6 +2813,7 @@ class StreamerWorker:
                 opponent3_username=matchup.get("opponent3_username", ""),
                 opponent3_display_name=matchup.get("opponent3_display_name", ""),
                 opponent3_avatar_url=matchup.get("opponent3_avatar_url", ""),
+                lease_owner=self.lease_owner,
             )
             with self._lock:
                 self._active_battle = {
@@ -2767,6 +2889,7 @@ class StreamerWorker:
             opponent_mvp_name=army_data["opponent_mvp_name"] or None,
             opponent_mvp_score=army_data["opponent_mvp_score"] or None,
             opponent_mvp_avatar=army_data["opponent_mvp_avatar"] or None,
+            lease_owner=self.lease_owner,
         )
 
     def _finish_active_battle_if_any(self) -> None:
@@ -2826,6 +2949,7 @@ class StreamerWorker:
                 opponent3_score=active.get("opponent3_score", 0),
                 streamer_rank=computed_rank,
                 battle_mode=active.get("battle_mode", "1v1"),
+                lease_owner=self.lease_owner,
             )
         except Exception as exc:
             logger.debug("Fehler beim Beenden des aktiven Battles für @%s: %s", self.username, exc)
@@ -2907,14 +3031,35 @@ class StreamerWorker:
 
         streak_key = f"{sender_user_id or sender_username}:{gift_id}:{group_id or 'default'}"
 
+        sender_identity = sender_user_id or sender_username
+        try:
+            transport_timestamp = int(
+                getattr(event, "create_time", 0)
+                or getattr(common, "create_time", 0)
+                or 0
+            )
+        except (TypeError, ValueError):
+            transport_timestamp = 0
         if group_id and group_id != "0":
-            raw_uid = f"tt:{self.streamer_id}:{sender_user_id or sender_username}:{gift_id}:grp:{group_id}"
+            raw_uid = f"tt:{self.streamer_id}:{sender_identity}:{gift_id}:grp:{group_id}"
         elif msg_id:
             raw_uid = f"tt:{self.streamer_id}:msg:{msg_id}"
-        else:
+        elif transport_timestamp > 0:
+            # Stabile Transportzeit überlebt Reconnects ohne Wanduhr-Abhängigkeit.
             raw_uid = (
-                f"tt:{self.streamer_id}:{sender_username}:{gift_id}:"
-                f"{repeat_count}:{int(time.time())}"
+                f"tt:{self.streamer_id}:{sender_identity}:{gift_id}:src:{transport_timestamp}:"
+                f"{repeat_count}:{combo_count}:{room_fan_tickets}"
+            )
+        else:
+            # Letzter Fallback für Transporte ohne Event-ID/Zeitstempel: ein explizites,
+            # kurzes Tumbling-Fenster statt der Sekunden-Wanduhr. An einer Fenstergrenze
+            # kann eine Wiederholung neue UID erhalten; stabilere Transportfelder haben
+            # immer Vorrang. Unterschiedliche Sender/Combos/Fan-Tickets bleiben getrennt.
+            window_seconds = max(1, int(config.tiktok_gift_fallback_window_seconds))
+            window_index = int(time.time()) // window_seconds
+            raw_uid = (
+                f"tt:{self.streamer_id}:{sender_identity}:{gift_id}:win:{window_index}:"
+                f"{repeat_count}:{combo_count}:{room_fan_tickets}"
             )
         event_uid = hashlib.sha1(raw_uid.encode("utf-8")).hexdigest()
 
@@ -3102,6 +3247,10 @@ class StreamerWorker:
                 room_fan_tickets=meta["room_fan_tickets"],
                 event_uid=meta["event_uid"],
             )
+        except LeaseMismatchError as exc:
+            # F-10: Gefencet – Event bleibt queued, Worker beendet sich.
+            self._on_lease_lost(exc)
+            return False
         except Exception as exc:
             self._log(
                 "ERROR",
@@ -3131,10 +3280,18 @@ class StreamerWorker:
         room_fan_tickets: int,
         event_uid: str,
     ) -> None:
+        active_battle: Optional[Dict[str, Any]] = None
+        battle_db_id: Optional[int] = None
+        with self._lock:
+            active_battle = self._active_battle
+            if active_battle is not None and active_battle.get("db_id") is not None:
+                battle_db_id = int(active_battle["db_id"])
+
         record, created = record_gift_event(
             streamer_id=self.streamer_id,
             session_id=session_id,
             event_uid=event_uid,
+            battle_id=battle_db_id,
             sender_user_id=sender_user_id,
             sender_username=sender_username,
             sender_nickname=sender_nickname,
@@ -3148,6 +3305,7 @@ class StreamerWorker:
             group_id=group_id,
             room_fan_tickets=room_fan_tickets,
             source="tiktoklive",
+            lease_owner=self.lease_owner,
         )
         if created and record:
             coins = int(record["total_coins"])
@@ -3157,9 +3315,9 @@ class StreamerWorker:
             with self._lock:
                 self.diag.gifts_received_session += repeat_count
                 self.diag.coins_received_session += coins
-                if self._active_battle is not None:
-                    self._active_battle["coins_earned"] = (
-                        self._active_battle.get("coins_earned", 0) + coins
+                if active_battle is not None and self._active_battle is active_battle:
+                    active_battle["coins_earned"] = (
+                        active_battle.get("coins_earned", 0) + coins
                     )
             self._log(
                 "INFO",
@@ -3200,6 +3358,10 @@ class StreamerWorker:
                     room_fan_tickets=commit_ps.room_fan_tickets,
                     event_uid=commit_ps.event_uid,
                 )
+            except LeaseMismatchError as exc:
+                # F-10: Gefencet – Delta bleibt uncommitted, Worker beendet sich.
+                self._on_lease_lost(exc)
+                return False
             except Exception as exc:
                 self._log(
                     "ERROR",
@@ -3312,7 +3474,10 @@ class StreamerWorker:
             self._chat_buffer = []
 
         try:
-            batch_record_chat_messages(batch)
+            # F-10: Chat-Batch mit eigenem Lease-Owner guarded (gleiche Transaktion).
+            batch_record_chat_messages(batch, lease_owner=self.lease_owner)
+        except LeaseMismatchError as exc:
+            self._on_lease_lost(exc)
         except Exception as exc:
             logger.error("[@%s] Fehler beim Speichern von Chat-Nachrichten: %s", self.username, exc)
 
@@ -3408,7 +3573,11 @@ class StreamerMonitorManager:
         return started_usernames
 
     def start_tracking(
-        self, streamer_id: int, username: str, auto_reconnect: bool = True
+        self,
+        streamer_id: int,
+        username: str,
+        auto_reconnect: bool = True,
+        lease_owner: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean = username.strip().lstrip("@").lower()
         if not TIKTOKLIVE_AVAILABLE:
@@ -3417,7 +3586,10 @@ class StreamerMonitorManager:
                 "message": "TikTokLive-Bibliothek ist nicht installiert.",
             }
 
-        # Sofort in der Datenbank als aktiv / Auto-Monitor markieren
+        # Sofort in der Datenbank als aktiv / Auto-Monitor markieren.
+        # Bewusst UNGUARDED: Das ist ein idempotenter Markierungs-Flag, kein
+        # Event-Commit; die eigentliche Fencing-Wirkung liegt in den
+        # Worker-Schreibpfaden (gift/chat/session/battle/runtime state).
         update_streamer_runtime_state(
             clean,
             is_tracking=True,
@@ -3436,6 +3608,7 @@ class StreamerMonitorManager:
                 streamer_id=streamer_id,
                 username=clean,
                 auto_reconnect=auto_reconnect,
+                lease_owner=lease_owner,
             )
             self._workers[clean] = worker
 
@@ -3451,9 +3624,16 @@ class StreamerMonitorManager:
         with self._lock:
             worker = self._workers.get(clean)
 
+        stopped = True
         if worker:
-            worker.stop(preserve_db_state=False)
+            # worker.stop joint bis zu 15s und meldet zurück, ob der Thread
+            # bestätigt beendet ist (F-10: nur dann darf der Coordinator die
+            # Lease freigeben). Die finalen DB-Schreibzugriffe des Workers
+            # laufen dabei mit seinem eigenen Lease-Owner durch den Guard.
+            stopped = bool(worker.stop(preserve_db_state=False))
         else:
+            # Kein lokaler Worker: nur Markierungs-Flags (unguarded, wie bisher;
+            # Event-Commits sind davon nicht betroffen).
             update_streamer_runtime_state(
                 clean,
                 is_live=False,
@@ -3464,7 +3644,10 @@ class StreamerMonitorManager:
 
         return {
             "ok": True,
-            "message": f"Worker für @{clean} gestoppt.",
+            "stopped": stopped,
+            "message": f"Worker für @{clean} gestoppt."
+            if stopped
+            else f"Worker für @{clean} läuft nach Stop-Timeout noch.",
         }
 
     def pause_tracking(self, username: str) -> Dict[str, Any]:
@@ -3473,14 +3656,18 @@ class StreamerMonitorManager:
 
         Wird z.B. bei einem Lease-Verlust genutzt: Eine andere Ingest-Instanz
         übernimmt, die Session bleibt für den nahtlosen Reconnect offen und
-        `auto_monitor` wird nicht deaktiviert.
+        `auto_monitor` wird nicht deaktiviert. Rückgabe enthält `stopped`
+        (F-10): False, wenn der Worker-Thread nach dem Join noch lebt – der
+        Coordinator gibt die Lease dann NICHT frei und retry't im nächsten
+        Zyklus.
         """
         clean = username.strip().lstrip("@").lower()
         with self._lock:
             worker = self._workers.get(clean)
 
+        stopped = True
         if worker:
-            worker.stop(preserve_db_state=True)
+            stopped = bool(worker.stop(preserve_db_state=True))
         else:
             update_streamer_runtime_state(
                 clean,
@@ -3490,26 +3677,37 @@ class StreamerMonitorManager:
 
         return {
             "ok": True,
-            "message": f"Worker für @{clean} pausiert (Session bleibt offen).",
+            "stopped": stopped,
+            "message": f"Worker für @{clean} pausiert (Session bleibt offen)."
+            if stopped
+            else f"Worker für @{clean} läuft nach Pause-Timeout noch.",
         }
 
-    def stop_all(self) -> None:
+    def stop_all(self) -> Dict[str, bool]:
         """
         Wird beim Beenden / Neustarten des Servers aufgerufen.
         Beendet alle laufenden Worker-Verbindungen sauber, behält aber die
         Markierung (`auto_monitor = 1` / `is_tracking = 1`) in der Datenbank bei!
+
+        Rückgabe: username -> bestätigt beendeter Worker-Thread. Der Coordinator
+        darf nur für `True`-Einträge Leases freigeben; `is_tracking()` ist dafür
+        ungeeignet, weil dessen Stop-Flag bereits vor dem Thread-Ende gesetzt wird.
         """
         with self._lock:
             workers = list(self._workers.values())
         if not workers:
-            return
+            return {}
         # Parallel statt sequenziell: Jeder Stop joint bis zu 15s auf den
         # Worker-Thread. Bei 50+ Workern ueberschreitet der sequenzielle Pfad
         # jede Container-Grace-Period und Docker killt mitten im Cleanup
         # (Leases blieben dann bis zum TTL-Ablauf blockiert).
         max_workers = min(8, max(1, len(workers)))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            list(pool.map(lambda w: w.stop(preserve_db_state=True), workers))
+            results = list(pool.map(lambda w: w.stop(preserve_db_state=True), workers))
+        return {
+            worker.username: bool(stopped)
+            for worker, stopped in zip(workers, results, strict=True)
+        }
 
 
 monitor_manager = StreamerMonitorManager()

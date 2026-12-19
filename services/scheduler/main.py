@@ -11,6 +11,7 @@ from shared.contracts import KEY_HEARTBEAT_SCHEDULER, LOCK_SCHEDULER
 from shared.database import (
     cleanup_old_api_calls,
     cleanup_old_chat_messages,
+    cleanup_old_live_alert_deliveries,
     get_settings,
     init_db,
     rebuild_period_caches,
@@ -161,11 +162,16 @@ async def main():
                 removed_calls = await asyncio.to_thread(
                     cleanup_old_api_calls, days=config.api_calls_retention_days
                 )
+                removed_deliveries = await asyncio.to_thread(
+                    cleanup_old_live_alert_deliveries, days=30
+                )
                 await asyncio.to_thread(refresh_donor_tier_cache)
                 logger.info(
-                    "Retention: %s Chat-Nachrichten und %s API-Calls entfernt.",
+                    "Retention: %s Chat-Nachrichten, %s API-Calls und %s "
+                    "Live-Alert-Deliveries entfernt.",
                     removed_chat,
                     removed_calls,
+                    removed_deliveries,
                 )
             except Exception as exc:
                 logger.debug("Fehler im Wartungs-Job: %s", exc)

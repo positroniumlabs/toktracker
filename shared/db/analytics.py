@@ -26,6 +26,7 @@ from shared.db._base import _get_period_cutoff, get_db
 from shared.db.groups import get_group_streamer_ids, get_streamer_group
 from shared.db.settings import get_settings, mask_secret_settings
 from shared.db.users import list_telegram_users
+from shared.revenue import round_half_up
 
 _MIN_HOURLY_BUCKET_MINUTES = 5.0
 
@@ -88,7 +89,7 @@ def _compute_bucket_stream_minutes(
         item["stream_minutes"] = round(mins, 1)
         if mins >= _MIN_HOURLY_BUCKET_MINUTES:
             hours = mins / 60.0
-            item["eur_per_hour"] = round(float(item.get("eur_net") or 0.0) / hours, 2)
+            item["eur_per_hour"] = round_half_up(float(item.get("eur_net") or 0.0) / hours, 2)
             item["coins_per_hour"] = round(float(item.get("coins") or 0) / hours, 1)
         else:
             item["eur_per_hour"] = 0.0
@@ -283,7 +284,12 @@ def get_dashboard_overview(
         # Rollup-Gate für die teuren Zeiträume: gift_daily/gift_daily_sender
         # sind voraggregiert (gemessen: ~0,6s statt ~14s für 'all' auf
         # 550k Events) und werden inkrementell im Schreibpfad gepflegt.
-        use_rollups = _rollups_ready() and period in ("7d", "30d", "all")
+        # F-03: Rollups werden NUR bei bucket-exaktem Cutoff verwendet:
+        # 'all' (kein Cutoff) und 'today' (Mitternacht = Tagesgrenze). Die
+        # exakt rollierenden Fenster 24h/7d/30d laufen immer über den
+        # Rohpfad – Tagesrollups würden den Cutoff-Tag vollständig mitzählen,
+        # Stundenrollups die Cutoff-Stunde vollständig verwerfen.
+        use_rollups = _rollups_ready() and period in ("today", "all")
         day_cutoff = cutoff[:10] if cutoff else None
 
         if use_rollups:
@@ -475,14 +481,14 @@ def get_dashboard_overview(
             rev = revenue_by_streamer.get(sid, {})
             cnt = counts_by_streamer.get(sid, {})
             d["total_coins"] = int(rev.get("total_coins") or 0)
-            d["usd_net"] = round(float(rev.get("usd_net_sum") or 0.0), 2)
-            d["eur_net"] = round(float(rev.get("eur_net_sum") or 0.0), 2)
-            d["usd_gross"] = round(float(rev.get("usd_gross_sum") or 0.0), 2)
-            d["eur_gross"] = round(float(rev.get("eur_gross_sum") or 0.0), 2)
-            d["usd_net_low"] = round(float(rev.get("usd_net_low_sum") or 0.0), 2)
-            d["usd_net_high"] = round(float(rev.get("usd_net_high_sum") or 0.0), 2)
-            d["eur_net_low"] = round(float(rev.get("eur_net_low_sum") or 0.0), 2)
-            d["eur_net_high"] = round(float(rev.get("eur_net_high_sum") or 0.0), 2)
+            d["usd_net"] = round_half_up(float(rev.get("usd_net_sum") or 0.0), 2)
+            d["eur_net"] = round_half_up(float(rev.get("eur_net_sum") or 0.0), 2)
+            d["usd_gross"] = round_half_up(float(rev.get("usd_gross_sum") or 0.0), 2)
+            d["eur_gross"] = round_half_up(float(rev.get("eur_gross_sum") or 0.0), 2)
+            d["usd_net_low"] = round_half_up(float(rev.get("usd_net_low_sum") or 0.0), 2)
+            d["usd_net_high"] = round_half_up(float(rev.get("usd_net_high_sum") or 0.0), 2)
+            d["eur_net_low"] = round_half_up(float(rev.get("eur_net_low_sum") or 0.0), 2)
+            d["eur_net_high"] = round_half_up(float(rev.get("eur_net_high_sum") or 0.0), 2)
             d["gift_events_count"] = int(cnt.get("gift_events_count") or 0)
             d["total_gifts_sent"] = int(cnt.get("total_gifts_sent") or 0)
             d["unique_gifters"] = int(gifters_by_streamer.get(sid, 0))
@@ -497,14 +503,14 @@ def get_dashboard_overview(
             totals["live_count"] += int(bool(d["is_live"]))
             totals["tracking_count"] += int(bool(d["is_tracking"]))
             totals["total_coins"] += int(d["total_coins"] or 0)
-            totals["usd_net"] = round(totals["usd_net"] + d["usd_net"], 2)
-            totals["eur_net"] = round(totals["eur_net"] + d["eur_net"], 2)
-            totals["usd_gross"] = round(totals["usd_gross"] + d["usd_gross"], 2)
-            totals["eur_gross"] = round(totals["eur_gross"] + d["eur_gross"], 2)
-            totals["usd_net_low"] = round(totals["usd_net_low"] + d.get("usd_net_low", 0.0), 2)
-            totals["usd_net_high"] = round(totals["usd_net_high"] + d.get("usd_net_high", 0.0), 2)
-            totals["eur_net_low"] = round(totals["eur_net_low"] + d.get("eur_net_low", 0.0), 2)
-            totals["eur_net_high"] = round(totals["eur_net_high"] + d.get("eur_net_high", 0.0), 2)
+            totals["usd_net"] = round_half_up(totals["usd_net"] + d["usd_net"], 2)
+            totals["eur_net"] = round_half_up(totals["eur_net"] + d["eur_net"], 2)
+            totals["usd_gross"] = round_half_up(totals["usd_gross"] + d["usd_gross"], 2)
+            totals["eur_gross"] = round_half_up(totals["eur_gross"] + d["eur_gross"], 2)
+            totals["usd_net_low"] = round_half_up(totals["usd_net_low"] + d.get("usd_net_low", 0.0), 2)
+            totals["usd_net_high"] = round_half_up(totals["usd_net_high"] + d.get("usd_net_high", 0.0), 2)
+            totals["eur_net_low"] = round_half_up(totals["eur_net_low"] + d.get("eur_net_low", 0.0), 2)
+            totals["eur_net_high"] = round_half_up(totals["eur_net_high"] + d.get("eur_net_high", 0.0), 2)
             totals["total_gifts_sent"] += int(d["total_gifts_sent"] or 0)
             totals["gift_events_count"] += int(d["gift_events_count"] or 0)
 
@@ -529,10 +535,10 @@ def get_dashboard_overview(
         recent_gifts = []
         for r in recent_rows:
             gd = dict(r)
-            gd["usd_net"] = round(float(gd.get("usd_net") or 0.0), 2)
-            gd["eur_net"] = round(float(gd.get("eur_net") or 0.0), 2)
-            gd["usd_gross"] = round(float(gd.get("usd_gross") or 0.0), 2)
-            gd["eur_gross"] = round(float(gd.get("eur_gross") or 0.0), 2)
+            gd["usd_net"] = round_half_up(float(gd.get("usd_net") or 0.0), 2)
+            gd["eur_net"] = round_half_up(float(gd.get("eur_net") or 0.0), 2)
+            gd["usd_gross"] = round_half_up(float(gd.get("usd_gross") or 0.0), 2)
+            gd["eur_gross"] = round_half_up(float(gd.get("eur_gross") or 0.0), 2)
             recent_gifts.append(gd)
 
     res = {
@@ -594,14 +600,14 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
             gd = dict(g)
             c = int(gd["total_coins"] or 0)
             total_coins += c
-            gd["usd_net"] = round(float(gd.pop("usd_net_sum", 0.0) or 0.0), 2)
-            gd["eur_net"] = round(float(gd.pop("eur_net_sum", 0.0) or 0.0), 2)
-            gd["usd_gross"] = round(float(gd.pop("usd_gross_sum", 0.0) or 0.0), 2)
-            gd["eur_gross"] = round(float(gd.pop("eur_gross_sum", 0.0) or 0.0), 2)
-            gd["usd_net_low"] = round(float(gd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
-            gd["usd_net_high"] = round(float(gd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
-            gd["eur_net_low"] = round(float(gd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
-            gd["eur_net_high"] = round(float(gd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
+            gd["usd_net"] = round_half_up(float(gd.pop("usd_net_sum", 0.0) or 0.0), 2)
+            gd["eur_net"] = round_half_up(float(gd.pop("eur_net_sum", 0.0) or 0.0), 2)
+            gd["usd_gross"] = round_half_up(float(gd.pop("usd_gross_sum", 0.0) or 0.0), 2)
+            gd["eur_gross"] = round_half_up(float(gd.pop("eur_gross_sum", 0.0) or 0.0), 2)
+            gd["usd_net_low"] = round_half_up(float(gd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
+            gd["usd_net_high"] = round_half_up(float(gd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
+            gd["eur_net_low"] = round_half_up(float(gd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
+            gd["eur_net_high"] = round_half_up(float(gd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
             gifts_list.append(gd)
 
         top_gifters_rows = conn.execute(
@@ -631,12 +637,12 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
         top_gifters = []
         for tg in top_gifters_rows:
             tgd = dict(tg)
-            tgd["usd_net"] = round(float(tgd.pop("usd_net_sum", 0.0) or 0.0), 2)
-            tgd["eur_net"] = round(float(tgd.pop("eur_net_sum", 0.0) or 0.0), 2)
-            tgd["usd_net_low"] = round(float(tgd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
-            tgd["usd_net_high"] = round(float(tgd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
-            tgd["eur_net_low"] = round(float(tgd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
-            tgd["eur_net_high"] = round(float(tgd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
+            tgd["usd_net"] = round_half_up(float(tgd.pop("usd_net_sum", 0.0) or 0.0), 2)
+            tgd["eur_net"] = round_half_up(float(tgd.pop("eur_net_sum", 0.0) or 0.0), 2)
+            tgd["usd_net_low"] = round_half_up(float(tgd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
+            tgd["usd_net_high"] = round_half_up(float(tgd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
+            tgd["eur_net_low"] = round_half_up(float(tgd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
+            tgd["eur_net_high"] = round_half_up(float(tgd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
             top_gifters.append(tgd)
 
         sessions_rows = conn.execute(
@@ -664,12 +670,12 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
         sessions = []
         for sr in sessions_rows:
             sd = dict(sr)
-            sd["usd_net"] = round(float(sd.pop("usd_net_sum", 0.0) or 0.0), 2)
-            sd["eur_net"] = round(float(sd.pop("eur_net_sum", 0.0) or 0.0), 2)
-            sd["usd_net_low"] = round(float(sd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
-            sd["usd_net_high"] = round(float(sd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
-            sd["eur_net_low"] = round(float(sd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
-            sd["eur_net_high"] = round(float(sd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
+            sd["usd_net"] = round_half_up(float(sd.pop("usd_net_sum", 0.0) or 0.0), 2)
+            sd["eur_net"] = round_half_up(float(sd.pop("eur_net_sum", 0.0) or 0.0), 2)
+            sd["usd_net_low"] = round_half_up(float(sd.pop("usd_net_low_sum", 0.0) or 0.0), 2)
+            sd["usd_net_high"] = round_half_up(float(sd.pop("usd_net_high_sum", 0.0) or 0.0), 2)
+            sd["eur_net_low"] = round_half_up(float(sd.pop("eur_net_low_sum", 0.0) or 0.0), 2)
+            sd["eur_net_high"] = round_half_up(float(sd.pop("eur_net_high_sum", 0.0) or 0.0), 2)
             sessions.append(sd)
 
         recent_rows = conn.execute(
@@ -686,16 +692,16 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
         recent_events = []
         for r in recent_rows:
             rd = dict(r)
-            rd["usd_net"] = round(float(rd.get("usd_net") or 0.0), 2)
-            rd["eur_net"] = round(float(rd.get("eur_net") or 0.0), 2)
-            rd["usd_gross"] = round(float(rd.get("usd_gross") or 0.0), 2)
-            rd["eur_gross"] = round(float(rd.get("eur_gross") or 0.0), 2)
+            rd["usd_net"] = round_half_up(float(rd.get("usd_net") or 0.0), 2)
+            rd["eur_net"] = round_half_up(float(rd.get("eur_net") or 0.0), 2)
+            rd["usd_gross"] = round_half_up(float(rd.get("usd_gross") or 0.0), 2)
+            rd["eur_gross"] = round_half_up(float(rd.get("eur_gross") or 0.0), 2)
             recent_events.append(rd)
 
-        usd_net = round(sum(float(g.get("usd_net") or 0.0) for g in gifts_list), 2)
-        eur_net = round(sum(float(g.get("eur_net") or 0.0) for g in gifts_list), 2)
-        usd_gross = round(sum(float(g.get("usd_gross") or 0.0) for g in gifts_list), 2)
-        eur_gross = round(sum(float(g.get("eur_gross") or 0.0) for g in gifts_list), 2)
+        usd_net = round_half_up(sum(float(g.get("usd_net") or 0.0) for g in gifts_list), 2)
+        eur_net = round_half_up(sum(float(g.get("eur_net") or 0.0) for g in gifts_list), 2)
+        usd_gross = round_half_up(sum(float(g.get("usd_gross") or 0.0) for g in gifts_list), 2)
+        eur_gross = round_half_up(sum(float(g.get("eur_gross") or 0.0) for g in gifts_list), 2)
 
         return {
             "streamer": s_dict,
@@ -705,10 +711,10 @@ def get_streamer_detail(streamer_id: int, period: str = "all") -> Optional[Dict[
                 "eur_net": eur_net,
                 "usd_gross": usd_gross,
                 "eur_gross": eur_gross,
-                "usd_net_low": round(sum(float(g.get("usd_net_low") or 0.0) for g in gifts_list), 2),
-                "usd_net_high": round(sum(float(g.get("usd_net_high") or 0.0) for g in gifts_list), 2),
-                "eur_net_low": round(sum(float(g.get("eur_net_low") or 0.0) for g in gifts_list), 2),
-                "eur_net_high": round(sum(float(g.get("eur_net_high") or 0.0) for g in gifts_list), 2),
+                "usd_net_low": round_half_up(sum(float(g.get("usd_net_low") or 0.0) for g in gifts_list), 2),
+                "usd_net_high": round_half_up(sum(float(g.get("usd_net_high") or 0.0) for g in gifts_list), 2),
+                "eur_net_low": round_half_up(sum(float(g.get("eur_net_low") or 0.0) for g in gifts_list), 2),
+                "eur_net_high": round_half_up(sum(float(g.get("eur_net_high") or 0.0) for g in gifts_list), 2),
             },
             "gift_breakdown": gifts_list,
             "top_gifters": top_gifters,
@@ -734,7 +740,25 @@ def get_analytics_data(
     - Top Spender & Supporter Ranking (Bar-Chart & Tabelle)
     - Streamer-Vergleich (Ranking & Einnahmenverteilung)
     - Stream-Sessions Historie mit berechneter Dauer und Hourly Run-Rate (Coins/h)
+
+    D-10: Eine übergebene, ungültige `streamer_id` wird NICHT still als
+    globaler Scope interpretiert, sondern mit typisiertem Fehler abgelehnt
+    (InvalidStreamerIdError / StreamerNotFoundError). Die formale Prüfung
+    läuft vor der Cache-Key-Bildung; die Existenz-Prüfung läuft in derselben
+    Connection wie die Aggregation (Cache-Hits bleiben ohne DB-Zugriff, und
+    ungültige IDs werden nie in den Cache geschrieben).
     """
+    from shared.db.errors import InvalidStreamerIdError, StreamerNotFoundError
+
+    # D-10: formale Validierung vor der Cache-Key-Bildung (ohne DB-Zugriff).
+    if streamer_id is not None:
+        try:
+            streamer_id = int(streamer_id)
+        except (TypeError, ValueError) as exc:
+            raise InvalidStreamerIdError(f"Ungültige streamer_id: {streamer_id!r}") from exc
+        if streamer_id <= 0:
+            raise InvalidStreamerIdError(f"Ungültige streamer_id: {streamer_id!r}")
+
     cache_key = (
         f"s{int(streamer_id) if streamer_id else 0}:"
         f"{period}:"
@@ -771,24 +795,27 @@ def get_analytics_data(
     cutoff_sql, cutoff_params = _cutoff_clause("created_at", cutoff)
 
     with get_db() as conn:
-        # 1. Streamer-Details, falls ein spezifischer Streamer gewählt wurde
-        selected_streamer = None
-        if streamer_id:
+        # 1. Streamer-Details, falls ein spezifischer Streamer gewählt wurde.
+        # D-10: Existenz wird hier (Cache-Miss-Pfad) geprüft und bei unbekannter
+        # ID mit typisiertem Fehler abgebrochen – kein stiller Global-Fallback.
+        selected_streamer: Optional[Dict[str, Any]] = None
+        if streamer_id is not None:
             s_row = conn.execute(
                 "SELECT * FROM streamers WHERE id = ?", (streamer_id,)
             ).fetchone()
-            if s_row:
-                selected_streamer = dict(s_row)
-            else:
-                streamer_id = None
+            if not s_row:
+                raise StreamerNotFoundError(f"Streamer mit id={streamer_id} nicht gefunden.")
+            selected_streamer = dict(s_row)
 
         scope_ids = _scope_streamer_ids(streamer_id, group_id)
         gift_scope, gift_scope_params = _scope_sql("streamer_id", scope_ids)
         session_scope, session_scope_params = _scope_sql("ss.streamer_id", scope_ids)
 
-        # Rollups werden für die teuren Zeiträume genutzt; today/24h laufen
-        # weiterhin über die Rohdaten (kleiner Zeitraum, exakte Stunden).
-        use_rollups = _rollups_ready() and period in ("7d", "30d", "all")
+        # Rollups werden nur für bucket-exakte Zeiträume genutzt (F-03):
+        # 'all' (kein Cutoff) und 'today' (Mitternacht). 24h/7d/30d sind exakte
+        # rollierende Fenster und laufen immer über die Rohdaten, damit Raw- und
+        # Rollup-Pfad dieselbe Perioden-Semantik haben.
+        use_rollups = _rollups_ready() and period in ("today", "all")
         day_cutoff = cutoff[:10] if cutoff else None
         rollup_where = gift_scope
         rollup_params = list(gift_scope_params)
@@ -870,18 +897,18 @@ def get_analytics_data(
         gift_events_cnt = int(agg_row["gift_events_count"] or 0)
         unique_gifters = int(agg_row["unique_gifters"] or 0)
 
-        usd_net = round(float(agg_row["usd_net_sum"] or 0.0), 2)
-        eur_net = round(float(agg_row["eur_net_sum"] or 0.0), 2)
-        usd_gross = round(float(agg_row["usd_gross_sum"] or 0.0), 2)
-        eur_gross = round(float(agg_row["eur_gross_sum"] or 0.0), 2)
-        usd_net_low = round(float(agg_row["usd_net_low_sum"] or 0.0), 2)
-        usd_net_high = round(float(agg_row["usd_net_high_sum"] or 0.0), 2)
-        eur_net_low = round(float(agg_row["eur_net_low_sum"] or 0.0), 2)
-        eur_net_high = round(float(agg_row["eur_net_high_sum"] or 0.0), 2)
+        usd_net = round_half_up(float(agg_row["usd_net_sum"] or 0.0), 2)
+        eur_net = round_half_up(float(agg_row["eur_net_sum"] or 0.0), 2)
+        usd_gross = round_half_up(float(agg_row["usd_gross_sum"] or 0.0), 2)
+        eur_gross = round_half_up(float(agg_row["eur_gross_sum"] or 0.0), 2)
+        usd_net_low = round_half_up(float(agg_row["usd_net_low_sum"] or 0.0), 2)
+        usd_net_high = round_half_up(float(agg_row["usd_net_high_sum"] or 0.0), 2)
+        eur_net_low = round_half_up(float(agg_row["eur_net_low_sum"] or 0.0), 2)
+        eur_net_high = round_half_up(float(agg_row["eur_net_high_sum"] or 0.0), 2)
 
         avg_coins_per_gift = round(total_coins / total_gifts, 1) if total_gifts > 0 else 0.0
         avg_coins_per_gifter = round(total_coins / unique_gifters, 1) if unique_gifters > 0 else 0.0
-        avg_eur_per_gifter = round(eur_net / unique_gifters, 2) if unique_gifters > 0 else 0.0
+        avg_eur_per_gifter = round_half_up(eur_net / unique_gifters, 2) if unique_gifters > 0 else 0.0
 
         # 3. Top Spender & Supporter-Ranking sowie Whale-Konzentration
         if use_rollups:
@@ -998,8 +1025,8 @@ def get_analytics_data(
         top5_coins = 0
         for idx, tg in enumerate(top_gifters_rows):
             c = int(tg["total_coins"] or 0)
-            u_net = round(float(tg["usd_net_sum"] or 0.0), 2)
-            e_net = round(float(tg["eur_net_sum"] or 0.0), 2)
+            u_net = round_half_up(float(tg["usd_net_sum"] or 0.0), 2)
+            e_net = round_half_up(float(tg["eur_net_sum"] or 0.0), 2)
             pct = round((c / total_coins * 100), 1) if total_coins > 0 else 0.0
             if idx == 0:
                 top1_coins += c
@@ -1079,8 +1106,8 @@ def get_analytics_data(
         top_gifts = []
         for g in top_gifts_rows:
             c = int(g["total_coins"] or 0)
-            u_net = round(float(g["usd_net_sum"] or 0.0), 2)
-            e_net = round(float(g["eur_net_sum"] or 0.0), 2)
+            u_net = round_half_up(float(g["usd_net_sum"] or 0.0), 2)
+            e_net = round_half_up(float(g["eur_net_sum"] or 0.0), 2)
             pct = round((c / total_coins * 100), 1) if total_coins > 0 else 0.0
             top_gifts.append({
                 "gift_id": g["gift_id"],
@@ -1145,8 +1172,8 @@ def get_analytics_data(
                 "hour": h,
                 "label": f"{h:02d}:00",
                 "coins": c,
-                "eur_net": round(e_net, 2),
-                "usd_net": round(u_net, 2),
+                "eur_net": round_half_up(e_net, 2),
+                "usd_net": round_half_up(u_net, 2),
                 "events_count": ev,
             })
 
@@ -1224,14 +1251,14 @@ def get_analytics_data(
         for tr in timeline_rows:
             b = str(tr["bucket"])
             c = int(tr["coins"] or 0)
-            u_net = round(float(tr["usd_net_sum"] or 0.0), 2)
-            e_net = round(float(tr["eur_net_sum"] or 0.0), 2)
-            u_gross = round(float(tr["usd_gross_sum"] or 0.0), 2)
-            e_gross = round(float(tr["eur_gross_sum"] or 0.0), 2)
+            u_net = round_half_up(float(tr["usd_net_sum"] or 0.0), 2)
+            e_net = round_half_up(float(tr["eur_net_sum"] or 0.0), 2)
+            u_gross = round_half_up(float(tr["usd_gross_sum"] or 0.0), 2)
+            e_gross = round_half_up(float(tr["eur_gross_sum"] or 0.0), 2)
             ev = int(tr["events_count"] or 0)
             ug = int(tr["unique_gifters"] or 0)
             avg_coins = round(c / ev, 1) if ev > 0 else 0.0
-            avg_eur = round(e_net / ug, 2) if ug > 0 else 0.0
+            avg_eur = round_half_up(e_net / ug, 2) if ug > 0 else 0.0
 
             if is_hourly:
                 parts = b.replace("T", " ").split(" ")
@@ -1446,8 +1473,8 @@ def get_analytics_data(
         top_streamer_ids: List[int] = []
         for sr in streamer_ranking_rows:
             c = int(sr["total_coins"] or 0)
-            u_net = round(float(sr["usd_net_sum"] or 0.0), 2)
-            e_net = round(float(sr["eur_net_sum"] or 0.0), 2)
+            u_net = round_half_up(float(sr["usd_net_sum"] or 0.0), 2)
+            e_net = round_half_up(float(sr["eur_net_sum"] or 0.0), 2)
             pct = round((c / total_coins * 100), 1) if (total_coins > 0 and not streamer_id) else (100.0 if c > 0 else 0.0)
             sid_val = int(sr["id"])
             s_mins = streamer_minutes_map.get(sid_val, 0)
@@ -1470,8 +1497,8 @@ def get_analytics_data(
                 "pct_of_total": pct,
                 "stream_minutes": s_mins,
                 "sessions_count": streamer_sessions_map.get(sid_val, 0),
-                "eur_per_hour": round(e_net / s_hours, 2) if s_hours > 0 else 0.0,
-                "usd_per_hour": round(u_net / s_hours, 2) if s_hours > 0 else 0.0,
+                "eur_per_hour": round_half_up(e_net / s_hours, 2) if s_hours > 0 else 0.0,
+                "usd_per_hour": round_half_up(u_net / s_hours, 2) if s_hours > 0 else 0.0,
                 "coins_per_hour": round(c / s_hours) if s_hours > 0 else 0,
             })
             if c > 0 and len(top_streamer_ids) < 5:
@@ -1573,8 +1600,8 @@ def get_analytics_data(
         sessions = []
         for sr in sessions_rows:
             c = int(sr["session_coins"] or 0)
-            u_net = round(float(sr["usd_net_sum"] or 0.0), 2)
-            e_net = round(float(sr["eur_net_sum"] or 0.0), 2)
+            u_net = round_half_up(float(sr["usd_net_sum"] or 0.0), 2)
+            e_net = round_half_up(float(sr["eur_net_sum"] or 0.0), 2)
 
             start_val = sr["started_at"]
             end_val = sr["ended_at"]
@@ -1591,8 +1618,8 @@ def get_analytics_data(
 
             hours = duration_mins / 60.0 if duration_mins > 0 else 0.0
             coins_per_hour = round(c / hours) if hours > 0 else c
-            eur_per_hour = round(e_net / hours, 2) if hours > 0 else 0.0
-            usd_per_hour = round(u_net / hours, 2) if hours > 0 else 0.0
+            eur_per_hour = round_half_up(e_net / hours, 2) if hours > 0 else 0.0
+            usd_per_hour = round_half_up(u_net / hours, 2) if hours > 0 else 0.0
 
             sessions.append({
                 "id": sr["id"],
@@ -1646,8 +1673,8 @@ def get_analytics_data(
             "whale_share_top5_pct": whale_share_top5,
             "sessions_count": total_sessions_count,
             "total_stream_minutes": total_stream_minutes,
-            "eur_per_hour": round(eur_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
-            "usd_per_hour": round(usd_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
+            "eur_per_hour": round_half_up(eur_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
+            "usd_per_hour": round_half_up(usd_net / total_stream_hours, 2) if total_stream_hours > 0 else 0.0,
             "coins_per_hour": round(total_coins / total_stream_hours) if total_stream_hours > 0 else 0,
             "gifts_per_hour": round(gift_events_cnt / total_stream_hours, 1) if total_stream_hours > 0 else 0.0,
             "super_fan_coins": super_fan_coins,
@@ -1764,20 +1791,20 @@ def build_streamer_bot_report(
         ).fetchall()
 
     p_coins = int(period_agg["coins"] or 0)
-    p_usd_net = round(float(period_agg["usd_net_sum"] or 0.0), 2)
-    p_eur_net = round(float(period_agg["eur_net_sum"] or 0.0), 2)
-    p_usd_gross = round(float(period_agg["usd_gross_sum"] or 0.0), 2)
-    p_eur_gross = round(float(period_agg["eur_gross_sum"] or 0.0), 2)
+    p_usd_net = round_half_up(float(period_agg["usd_net_sum"] or 0.0), 2)
+    p_eur_net = round_half_up(float(period_agg["eur_net_sum"] or 0.0), 2)
+    p_usd_gross = round_half_up(float(period_agg["usd_gross_sum"] or 0.0), 2)
+    p_eur_gross = round_half_up(float(period_agg["eur_gross_sum"] or 0.0), 2)
 
     all_coins = int(alltime_agg["coins"] or 0)
-    all_usd_net = round(float(alltime_agg["usd_net_sum"] or 0.0), 2)
-    all_eur_net = round(float(alltime_agg["eur_net_sum"] or 0.0), 2)
+    all_usd_net = round_half_up(float(alltime_agg["usd_net_sum"] or 0.0), 2)
+    all_eur_net = round_half_up(float(alltime_agg["eur_net_sum"] or 0.0), 2)
 
     top_gifts = []
     for g in top_gifts_rows:
         c = int(g["total_coins"] or 0)
-        u_net = round(float(g["usd_net_sum"] or 0.0), 2)
-        e_net = round(float(g["eur_net_sum"] or 0.0), 2)
+        u_net = round_half_up(float(g["usd_net_sum"] or 0.0), 2)
+        e_net = round_half_up(float(g["eur_net_sum"] or 0.0), 2)
         top_gifts.append(
             {
                 "gift_name": g["gift_name"],
@@ -1793,8 +1820,8 @@ def build_streamer_bot_report(
     top_gifters = []
     for tg in top_gifters_rows:
         c = int(tg["total_coins"] or 0)
-        u_net = round(float(tg["usd_net_sum"] or 0.0), 2)
-        e_net = round(float(tg["eur_net_sum"] or 0.0), 2)
+        u_net = round_half_up(float(tg["usd_net_sum"] or 0.0), 2)
+        e_net = round_half_up(float(tg["eur_net_sum"] or 0.0), 2)
         top_gifters.append(
             {
                 "sender_username": tg["sender_username"],
@@ -1933,7 +1960,7 @@ def get_streamer_grid_stats(period: str = "all") -> List[Dict[str, Any]]:
     result: List[Dict[str, Any]] = []
     for row in rows:
         coins = int(row["total_coins"] or 0)
-        eur_val = round(float(row["eur_net"] or 0.0), 2)
+        eur_val = round_half_up(float(row["eur_net"] or 0.0), 2)
         s_mins = minutes_by_streamer.get(int(row["id"]), 0)
         s_hours = s_mins / 60.0 if s_mins > 0 else 0.0
         result.append(
@@ -1951,7 +1978,7 @@ def get_streamer_grid_stats(period: str = "all") -> List[Dict[str, Any]]:
                 if total_coins > 0
                 else 0.0,
                 "stream_minutes": s_mins,
-                "eur_per_hour": round(eur_val / s_hours, 2) if s_hours > 0 else 0.0,
+                "eur_per_hour": round_half_up(eur_val / s_hours, 2) if s_hours > 0 else 0.0,
                 "coins_per_hour": round(coins / s_hours) if s_hours > 0 else 0,
             }
         )
@@ -2038,7 +2065,7 @@ def get_chart_timeline(
             {
                 "bucket": bucket,
                 "label": label,
-                "eur_net": round(float(row["eur_net_sum"] or 0.0), 2),
+                "eur_net": round_half_up(float(row["eur_net_sum"] or 0.0), 2),
                 "coins": int(row["coins_sum"] or 0),
                 "events_count": int(row["events_count"] or 0),
             }
@@ -2050,7 +2077,7 @@ def get_chart_timeline(
         "group_id": group_id,
         "timeline": timeline,
         "totals": {
-            "eur_net": round(float(total_row["eur_net_sum"] or 0.0), 2),
+            "eur_net": round_half_up(float(total_row["eur_net_sum"] or 0.0), 2),
             "total_coins": int(total_row["coins_sum"] or 0),
             "gift_events_count": int(total_row["events_count"] or 0),
         },

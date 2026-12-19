@@ -32,6 +32,8 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "api_key": "",                     # Optionaler Einzel-API-Key (Legacy) für externe Bot-Abfragen
     "api_keys": "",                    # Mehrere benannte API-Keys: "name:key,name2:key2"
     "gift_rollups_ready": "0",         # 1 = Analytics liest die voraggregierten gift_*-Tabellen
+    "env_admin_break_glass": "0",      # 1 = einmalig Env-Admins reaktivieren (Break-Glass, S-10); wird nach init_db auf 0 zurückgesetzt
+    "env_admin_provisioned": "0",      # 1 = initiale Env-Admin-Provisionierung bereits erfolgt; verhindert stille Re-Provisionierung (S-10)
     "telegram_access_mode": config.telegram_access_mode if config.telegram_access_mode in ("whitelist", "public") else "whitelist",
     "public_banner_enabled": "1",      # 1 = Aktiv, 0 = Deaktiviert
     "public_banner_title": "Exklusive Whitelist-Features & Chat-Intelligence",
@@ -190,9 +192,17 @@ class MariaDBConnectionPool:
                 conn.close()
             except Exception:
                 pass
-            with self._lock:
-                self._created = max(0, self._created - 1)
-            return _open_connection(include_db=True)
+            # Stale-Replacement (D-07): Die defekte Verbindung wird 1:1 durch eine
+            # frische ersetzt. Der Zaehler muss dabei paarig bleiben (close -1,
+            # open +1 = netto 0); schlaegt das Oeffnen fehl, wird der Platz
+            # wieder freigegeben. Der bisherige Code dekrementierte nur und
+            # unterschaetzte so die tatsaechliche Verbindungszahl.
+            try:
+                return _open_connection(include_db=True)
+            except Exception:
+                with self._lock:
+                    self._created = max(0, self._created - 1)
+                raise
 
     def release_connection(self, conn: Any) -> None:
         if conn is None:

@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
@@ -66,12 +67,29 @@ class StreamerAlertCreateRequest(BaseModel):
 class GiftCreateRequest(BaseModel):
     streamer_id: Optional[int] = Field(None, description="Interne Streamer-ID (alternativ username angeben)")
     username: Optional[str] = Field(None, description="TikTok @username des Streamers")
-    gift_name: str = Field("Rose", description="Name des TikTok-Geschenks")
+    session_id: Optional[int] = Field(None, gt=0, description="Zugehörige Stream-Session (Pflicht bei Angabe: gleicher Streamer)")
+    idempotency_key: str = Field(
+        ...,
+        min_length=8,
+        max_length=128,
+        description="Stabiler Client-Key gegen doppelte manuelle Buchungen",
+    )
+    gift_name: str = Field("Rose", min_length=1, max_length=128, description="Name des TikTok-Geschenks")
     diamond_count: int = Field(1, ge=1, description="Coin-/Diamond-Wert pro einzelnem Geschenk")
     repeat_count: int = Field(1, ge=1, description="Anzahl (Combo/Streak)")
     sender_username: str = Field("live_viewer", description="@username des Spenders")
-    sender_nickname: Optional[str] = Field(None, description="Anzeigename des Spenders")
-    source: str = Field("manual", description="Quelle des Eintrags (manual, webhook, tiktoklive)")
+    sender_nickname: Optional[str] = Field(None, max_length=191, description="Anzeigename des Spenders")
+    source: str = Field("manual", max_length=32, description="Quelle des Eintrags (manual, webhook, tiktoklive)")
+
+    @field_validator("sender_username")
+    @classmethod
+    def _validate_sender_username(cls, value: str) -> str:
+        clean = str(value or "").strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9._]{1,24}", clean):
+            raise ValueError(
+                "sender_username enthält ungültige Zeichen; erlaubt sind 1-24 Zeichen aus A-Z, a-z, 0-9, . und _."
+            )
+        return clean
 
 
 class SettingsUpdateRequest(BaseModel):

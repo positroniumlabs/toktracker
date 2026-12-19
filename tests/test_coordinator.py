@@ -32,6 +32,7 @@ class TestIngestCoordinator(unittest.IsolatedAsyncioTestCase):
     async def test_coordinator_reconcile_with_mocked_workers(self, mock_mm):
         mock_mm.is_tracking.return_value = False
         mock_mm.start_worker.return_value = True
+        mock_mm.stop_all.return_value = {}
 
         test_streamer = "test_streamer_mock_123"
         lease_key = f"{PREFIX_LEASE}{test_streamer}"

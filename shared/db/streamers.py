@@ -16,8 +16,14 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     PYMYSQL_AVAILABLE = False
 
 
-from shared.db._base import _get_period_cutoff, get_db, is_transient_db_error
+from shared.db._base import (
+    _get_period_cutoff,
+    get_db,
+    is_duplicate_entry_error,
+    is_transient_db_error,
+)
 from shared.db.gifts import record_gift_event
+from shared.db.leases import assert_streamer_lease
 from shared.db.rollups import rebuild_gift_rollups
 from shared.db.settings import get_settings
 
@@ -142,12 +148,14 @@ def update_streamer_runtime_state(
     follower_count: Optional[int] = None,
     current_viewers: Optional[int] = None,
     last_error: Optional[str] = None,
+    lease_owner: Optional[str] = None,
 ) -> None:
     """Aktualisiert Laufzeit-Status; transient fehlgeschlagene Versuche werden wiederholt.
 
     Parallele Worker-Threads (Gift-Commits, Supervisor-Loop) schreiben
     dieselbe Streamer-Zeile; InnoDB kann dabei mit 1020/1205/1213 abbrechen.
     Ohne Retry wuerde z.B. der Supervisor-Loop des Workers absterben.
+    F-10: `lease_owner` aktiviert den Fencing-Guard in derselben Transaktion.
     """
     last_exc: Optional[Exception] = None
     for attempt in range(3):
@@ -163,6 +171,7 @@ def update_streamer_runtime_state(
                 follower_count=follower_count,
                 current_viewers=current_viewers,
                 last_error=last_error,
+                lease_owner=lease_owner,
             )
             return
         except Exception as exc:
@@ -185,6 +194,7 @@ def _update_streamer_runtime_state_once(
     follower_count: Optional[int] = None,
     current_viewers: Optional[int] = None,
     last_error: Optional[str] = None,
+    lease_owner: Optional[str] = None,
 ) -> None:
     clean_username = username.strip().lstrip("@").lower()
     now = datetime.now().isoformat(timespec="seconds")
@@ -194,6 +204,9 @@ def _update_streamer_runtime_state_once(
         ).fetchone()
         if not row:
             return
+        # F-10 Fencing-Guard vor dem UPDATE (gleiche Transaktion, Row-Lock
+        # auf derselben Streamers-Zeile, die auch geschrieben wird).
+        assert_streamer_lease(conn, int(row["id"]), lease_owner)
         conn.execute(
             """
             UPDATE streamers
@@ -272,10 +285,43 @@ def get_previous_stream_session(
 
 
 def start_stream_session(
-    streamer_id: int, room_id: str = "", title: str = ""
+    streamer_id: int, room_id: str = "", title: str = "", lease_owner: Optional[str] = None
 ) -> int:
+    """Startet eine Stream-Session; genau eine aktive Session pro Streamer (F-10).
+
+    Der Unique-Index auf der generierten Spalte `active_streamer_id`
+    serialisiert parallele Starts: Verliert ein paralleler Inserter das Race,
+    wird der Duplicate-Entry-Fehler (1062) abgefangen und die zwischenzeitlich
+    aktive Session des Gewinners zurückgegeben, statt eine zweite aktive
+    Session anzulegen oder mit einem DB-Fehler abzubrechen.
+    F-10: `lease_owner` aktiviert den Fencing-Guard in derselben Transaktion.
+    """
     now = datetime.now().isoformat(timespec="seconds")
+    try:
+        return _start_stream_session_once(streamer_id, room_id, title, now, lease_owner)
+    except Exception as exc:
+        if not is_duplicate_entry_error(exc):
+            raise
+        with get_db() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM stream_sessions
+                WHERE streamer_id = ? AND status = 'active'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (streamer_id,),
+            ).fetchone()
+            if row:
+                return int(row["id"])
+        raise
+
+
+def _start_stream_session_once(
+    streamer_id: int, room_id: str, title: str, now: str, lease_owner: Optional[str] = None
+) -> int:
     with get_db() as conn:
+        # F-10 Fencing-Guard vor dem ersten Schreibzugriff (gleiche Transaktion).
+        assert_streamer_lease(conn, streamer_id, lease_owner)
         active = conn.execute(
             """
             SELECT id, room_id FROM stream_sessions
@@ -318,29 +364,51 @@ def update_stream_session_metrics(
     session_id: int,
     viewer_count: Optional[int] = None,
     room_fan_tickets: Optional[int] = None,
+    lease_owner: Optional[str] = None,
 ) -> None:
+    """Aktualisiert Peak-Werte atomar (D-04).
+
+    Früher: SELECT der Altwerte, Maximum in Python, anschließendes UPDATE –
+    parallele Worker konnten neuere Maxima mit älteren Ständen überschreiben
+    (Lost Update). Jetzt ein einziges atomares Statement mit GREATEST(); NULL-
+    Parameter bedeuten "nicht ändern".
+    F-10: Mit `lease_owner` wird die streamer_id über die Session aufgelöst und
+    der Fencing-Guard vor dem UPDATE in derselben Transaktion geprüft.
+    """
+    if viewer_count is None and room_fan_tickets is None:
+        return
     with get_db() as conn:
-        row = conn.execute(
-            "SELECT peak_viewers, last_fan_tickets FROM stream_sessions WHERE id = ?",
-            (session_id,),
-        ).fetchone()
-        if not row:
-            return
-        new_peak = max(int(row["peak_viewers"] or 0), int(viewer_count or 0))
-        new_tickets = max(int(row["last_fan_tickets"] or 0), int(room_fan_tickets or 0))
+        if lease_owner:
+            srow = conn.execute(
+                "SELECT streamer_id FROM stream_sessions WHERE id = ?",
+                (int(session_id),),
+            ).fetchone()
+            if not srow:
+                # Session existiert nicht -> UPDATE wäre ohnehin ein No-op.
+                return
+            assert_streamer_lease(conn, int(srow["streamer_id"]), lease_owner)
         conn.execute(
             """
             UPDATE stream_sessions
-            SET peak_viewers = ?, last_fan_tickets = ?
+            SET peak_viewers = GREATEST(COALESCE(peak_viewers, 0), COALESCE(?, 0)),
+                last_fan_tickets = GREATEST(COALESCE(last_fan_tickets, 0), COALESCE(?, 0))
             WHERE id = ?
             """,
-            (new_peak, new_tickets, session_id),
+            (
+                int(viewer_count) if viewer_count is not None else None,
+                int(room_fan_tickets) if room_fan_tickets is not None else None,
+                int(session_id),
+            ),
         )
 
 
-def end_stream_session(streamer_id: int, session_id: Optional[int] = None) -> None:
+def end_stream_session(
+    streamer_id: int, session_id: Optional[int] = None, lease_owner: Optional[str] = None
+) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     with get_db() as conn:
+        # F-10 Fencing-Guard vor dem ersten Schreibzugriff (gleiche Transaktion).
+        assert_streamer_lease(conn, streamer_id, lease_owner)
         if session_id:
             conn.execute(
                 "UPDATE stream_sessions SET status = 'ended', ended_at = ? WHERE id = ?",
@@ -358,6 +426,16 @@ def end_stream_session(streamer_id: int, session_id: Optional[int] = None) -> No
 
 
 def delete_streamer(streamer_id: int) -> bool:
+    """Löscht einen Streamer inkl. abhängiger Aggregate (D-05).
+
+    Neben den streamer-bezogenen Rollup-Tabellen werden auch die GLOBALEN
+    Perioden-Aggregate (`gift_sender_top`/`gift_period_stats`, die keine
+    streamer_id-Spalte besitzen) und die Analyse-Caches konsistent gehalten:
+    Bei aktivem Rollup-Gate werden die Perioden-Caches transaktional neu
+    aufgebaut, die In-Process-Caches (Overview/Analytics/Chart/Radar) werden
+    invalidiert. Sonst könnten gelöschte Streamer in globalen Spender- und
+    Periodenaggregaten weiter auftauchen.
+    """
     with get_db() as conn:
         for table in (
             "gift_daily",
@@ -368,7 +446,30 @@ def delete_streamer(streamer_id: int) -> bool:
         ):
             conn.execute(f"DELETE FROM {table} WHERE streamer_id = ?", (streamer_id,))
         cur = conn.execute("DELETE FROM streamers WHERE id = ?", (streamer_id,))
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+
+    if deleted:
+        # Lazy-Imports vermeiden Import-Zyklen zwischen den DB-Submodulen.
+        try:
+            from shared.db.analytics import invalidate_overview_cache
+
+            invalidate_overview_cache()
+        except Exception:  # noqa: BLE001 - Cache-Invalidierung ist best effort
+            pass
+        try:
+            from shared.db.donors import invalidate_radar_cache
+
+            invalidate_radar_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if get_settings().get("gift_rollups_ready"):
+                from shared.db.rollups import rebuild_period_caches
+
+                rebuild_period_caches()
+        except Exception:  # noqa: BLE001 - Löschung selbst nicht gefährden
+            pass
+    return deleted
 
 
 def seed_demo_data() -> None:

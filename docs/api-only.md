@@ -20,8 +20,12 @@ Hinweise:
 
 - Im `whitelist`-Modus antworten Nicht-API-Pfade direkt mit `404`, statt auf
   `/login` umzuleiten.
-- Telegram-Login-Links und die Mini-App sind in diesem Modus nicht nutzbar
-  (die Seiten existieren nicht).
+- HTML-Seiten wie `/login`, `/account/request` und `/account/setup` sind in
+diesem Modus nicht registriert und antworten mit `404`. Der lokale
+Passwort-Login bleibt als API-Endpunkt `POST /api/auth/password` erreichbar.
+Die entfernten Telegram-Web-Login- und Mini-App-Pfade (`/app`, `/miniapp`,
+`/webapp`, `/api/miniapp/*`, `/api/auth/telegram/*`) antworten unabhängig von
+diesem Modus bewusst mit `404`.
 - Die API-Absicherung bleibt unverändert: API-Keys oder Sessions, zusätzlich
   schützt `ACCESS_GATE=whitelist` alle nicht-öffentlichen Pfade.
 

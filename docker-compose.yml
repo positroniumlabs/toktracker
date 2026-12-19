@@ -13,16 +13,33 @@ services:
     image: redis:7.4-alpine
     container_name: toktracker_redis
     restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    # S-11: requirepass (Pflicht-Secret, Fail-fast wie MYSQL_PASSWORD) sowie
+    # Persistenz (AOF + RDB-Snapshot + Volume). REDIS_PASSWORD nur als rohen
+    # URL-sicheren Wert (empfohlen: hex) setzen, nicht percent-encodieren: Derselbe
+    # Wert steht in requirepass und REDIS_URL der Clients.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        case "$$REDIS_PASSWORD" in
+          *[!A-Za-z0-9_-]*)
+            echo "REDIS_PASSWORD enthaelt ungueltige Zeichen; nur A-Z, a-z, 0-9, _ und - sind erlaubt (empfohlen: hex)." >&2
+            exit 1
+            ;;
+        esac
+        exec redis-server --requirepass "$$REDIS_PASSWORD" --save "300 100" --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
+    environment:
+      # Nur fuer den Healthcheck (REDISCLI_AUTH) – Clients nutzen REDIS_URL.
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD fehlt - .env pruefen}
     logging: *default-logging
-    labels:
-      - autoheal=true
     expose:
       - "6379"
+    volumes:
+      - redis_data:/data
     networks:
       - toktracker_net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping 2>/dev/null | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -31,6 +48,9 @@ services:
   # 1b. Docker Socket Proxy (nur lesende Endpunkte)
   # Der Web-Container fragt Container-/Volume-Metriken über diesen Proxy ab,
   # statt /var/run/docker.sock direkt zu mounten (minimale Rechte).
+  # S-12: Auch nginx-proxy und acme-companion nutzen diesen Proxy statt
+  # direkter Socket-Mounts. EVENTS=1 wird fuer deren Event-Streams benoetigt;
+  # Schreibzugriffe (POST/EXEC) bleiben deaktiviert.
   # ============================================================================
   docker-socket-proxy:
     image: tecnativa/docker-socket-proxy:0.2
@@ -43,13 +63,13 @@ services:
       - INFO=1
       - VERSION=1
       - PING=1
+      - EVENTS=1
       # Bewusst deaktiviert: Schreibzugriffe und sensible Bereiche
       - POST=0
       - EXEC=0
       - IMAGES=0
       - VOLUMES=0
       - NETWORKS=0
-      - EVENTS=0
       - SERVICES=0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -67,14 +87,18 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--loop", "uvloop"]
     logging: *default-logging
-    labels:
-      - autoheal=true
     stop_grace_period: 20s
     expose:
       - "5000"
+    # S-11: Die App braucht den breiten .env-Satz (u.a. SESSION_SECRET,
+    # TIKTOK_API_KEYS, TikTok-Transport und oeffentliche Basis-URLs).
+    # MYSQL_ROOT_PASSWORD wird von keinem Python-Code gelesen und wird hier
+    # bewusst leer ueberschrieben, damit die Root-Credentials nicht zusaetzlich
+    # im App-Container liegen (db + db-backup erhalten sie direkt).
     env_file:
       - .env
     environment:
+      - MYSQL_ROOT_PASSWORD=
       - APP_HOST=0.0.0.0
       - APP_PORT=5000
       # APP_BASE_PATH kommt aus .env; leer bedeutet Root-Betrieb.
@@ -82,7 +106,7 @@ services:
       - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
       - TZ=${APP_TIMEZONE:-Europe/Berlin}
       - SERVICE_ROLE=api
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD fehlt - .env pruefen}@redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
       # Automatische Konfiguration für Nginx Reverse Proxy & Let's Encrypt
@@ -118,14 +142,19 @@ services:
     container_name: toktracker_tiklive
     restart: unless-stopped
     logging: *default-logging
-    labels:
-      - autoheal=true
     stop_grace_period: 15s
     expose:
       - "8090"
     environment:
       - TIKLIVE_HOST=0.0.0.0
       - TIKLIVE_PORT=8090
+      # F-12: HMAC-Shared-Secret – /ws wird ohne gueltige Signatur abgelehnt
+      # (fail-closed). Derselbe Wert muss im ingest-Service gesetzt sein.
+      - TIKLIVE_SHARED_SECRET=${TIKLIVE_SHARED_SECRET:?TIKLIVE_SHARED_SECRET fehlt - .env pruefen}
+      # F-12: Verbindliche Connection-Limits (global / pro Client)
+      - TIKLIVE_MAX_CONNECTIONS=${TIKLIVE_MAX_CONNECTIONS:-128}
+      - TIKLIVE_MAX_CONNECTIONS_PER_CLIENT=${TIKLIVE_MAX_CONNECTIONS_PER_CLIENT:-64}
+      - TIKLIVE_AUTH_TOLERANCE_SECONDS=${TIKLIVE_AUTH_TOLERANCE_SECONDS:-30}
     networks:
       - toktracker_net
     healthcheck:
@@ -148,24 +177,58 @@ services:
     deploy:
       replicas: 1
     logging: *default-logging
-    labels:
-      - autoheal=true
     # Geordneter Worker-Shutdown (Thread-Joins) braucht mehr als die Docker-
     # Default-Grace von 10s, sonst killt Docker mitten im Cleanup und die
     # Redis-Leases blockieren bis zum TTL-Ablauf.
     stop_grace_period: 30s
     command: ["python", "-m", "services.ingest.main"]
-    env_file:
-      - .env
+    # S-11: kein pauschales env_file mehr – nur die Vars, die Ingest
+    # (tiktok_service/coordinator/healthcheck) tatsaechlich liest. Secrets wie
+    # SESSION_SECRET, TELEGRAM_BOT_TOKEN, TIKTOK_API_KEY und MYSQL_ROOT_PASSWORD
+    # bleiben ausserhalb dieses Containers. Defaults entsprechen shared/config.py.
     environment:
       - SERVICE_ROLE=ingest
       - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
       - TZ=${APP_TIMEZONE:-Europe/Berlin}
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD fehlt - .env pruefen}@redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
-      - TIKLIVE_BRIDGE_URL=${TIKLIVE_BRIDGE_URL:-ws://tiklive:8090/ws}
+      - MYSQL_USER=${MYSQL_USER:-toktracker_user}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?MYSQL_PASSWORD fehlt - .env pruefen}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-toktracker}
+      - DB_POOL_MAX_SIZE=${DB_POOL_MAX_SIZE:-12}
+      - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-15.0}
+      # TikTok-Session (18+-Streams, als x-tiktok-cookie Header) & Transport
+      - TIKTOK_SESSION_ID=${TIKTOK_SESSION_ID:-}
+      - TIKTOK_TARGET_IDC=${TIKTOK_TARGET_IDC:-eu-ttp2}
       - TIKTOK_TRANSPORT_MODE=${TIKTOK_TRANSPORT_MODE:-hybrid}
+      - TIKLIVE_BRIDGE_URL=${TIKLIVE_BRIDGE_URL:-ws://tiklive:8090/ws}
+      # F-12: HMAC-Shared-Secret fuer die tiklive-Bridge (Pflicht, fail-fast)
+      - TIKLIVE_SHARED_SECRET=${TIKLIVE_SHARED_SECRET:?TIKLIVE_SHARED_SECRET fehlt - .env pruefen}
+      # Sign-API-Fallback & Proxies
+      - TIKTOK_SIGN_API_KEY=${TIKTOK_SIGN_API_KEY:-}
+      - TIKTOK_FALLBACK_SIGN_URL=${TIKTOK_FALLBACK_SIGN_URL:-}
+      - TIKTOK_EULER_COOLDOWN_SECONDS=${TIKTOK_EULER_COOLDOWN_SECONDS:-1800}
+      - TIKTOK_WEB_PROXY=${TIKTOK_WEB_PROXY:-}
+      - TIKTOK_WS_PROXY=${TIKTOK_WS_PROXY:-}
+      # Reconnect-/Stall-Haertung der Worker
+      - TIKTOK_STALL_TIMEOUT_SECONDS=${TIKTOK_STALL_TIMEOUT_SECONDS:-120}
+      - TIKTOK_RECONNECT_BASE_SECONDS=${TIKTOK_RECONNECT_BASE_SECONDS:-5}
+      - TIKTOK_RECONNECT_MAX_SECONDS=${TIKTOK_RECONNECT_MAX_SECONDS:-120}
+      - TIKTOK_RECONNECT_JITTER=${TIKTOK_RECONNECT_JITTER:-0.25}
+      - TIKTOK_STABLE_RESET_SECONDS=${TIKTOK_STABLE_RESET_SECONDS:-60}
+      - TIKTOK_WS_PING_INTERVAL=${TIKTOK_WS_PING_INTERVAL:-20}
+      - TIKTOK_WS_PING_TIMEOUT=${TIKTOK_WS_PING_TIMEOUT:-20}
+      - TIKTOK_SIGN_COOLDOWN_SECONDS=${TIKTOK_SIGN_COOLDOWN_SECONDS:-60}
+      - TIKTOK_SIGN_COOLDOWN_MAX_SECONDS=${TIKTOK_SIGN_COOLDOWN_MAX_SECONDS:-900}
+      - TIKTOK_SIGN_COOLDOWN_JITTER=${TIKTOK_SIGN_COOLDOWN_JITTER:-0.25}
+      - TIKTOK_SIGN_MIN_INTERVAL_SECONDS=${TIKTOK_SIGN_MIN_INTERVAL_SECONDS:-2}
+      - TIKTOK_POLL_MIN_INTERVAL_SECONDS=${TIKTOK_POLL_MIN_INTERVAL_SECONDS:-120}
+      - TIKTOK_GIFT_CACHE_TTL_SECONDS=${TIKTOK_GIFT_CACHE_TTL_SECONDS:-21600}
+      - TIKTOK_GIFT_FALLBACK_WINDOW_SECONDS=${TIKTOK_GIFT_FALLBACK_WINDOW_SECONDS:-10}
+      - TIKTOK_SESSION_GRACE_SECONDS=${TIKTOK_SESSION_GRACE_SECONDS:-90}
+      # Chatlog-Retention (Autostart-Cleanup in tiktok_service)
+      - CHAT_RETENTION_DAYS=${CHAT_RETENTION_DAYS:-7}
     depends_on:
       db:
         condition: service_healthy
@@ -192,21 +255,44 @@ services:
     container_name: toktracker_bot
     restart: unless-stopped
     logging: *default-logging
-    labels:
-      - autoheal=true
     stop_grace_period: 20s
     command: ["python", "-m", "services.bot.main"]
-    env_file:
-      - .env
+    # S-11: kein pauschales env_file mehr – nur die Vars, die der Bot
+    # (telegram_service/bot_client/healthcheck) tatsaechlich liest. Secrets wie
+    # SESSION_SECRET, TIKTOK_SESSION_ID und MYSQL_ROOT_PASSWORD bleiben
+    # ausserhalb dieses Containers. Defaults entsprechen shared/config.py.
     environment:
       - SERVICE_ROLE=bot
       - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
       - TZ=${APP_TIMEZONE:-Europe/Berlin}
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD fehlt - .env pruefen}@redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
+      - MYSQL_USER=${MYSQL_USER:-toktracker_user}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?MYSQL_PASSWORD fehlt - .env pruefen}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-toktracker}
+      - DB_POOL_MAX_SIZE=${DB_POOL_MAX_SIZE:-12}
+      - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-15.0}
       - INTERNAL_API_URL=http://app:5000
       - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
+      # Telegram-Bot
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - TELEGRAM_ACCESS_MODE=${TELEGRAM_ACCESS_MODE:-whitelist}
+      - TELEGRAM_ALLOWED_USERS=${TELEGRAM_ALLOWED_USERS:-}
+      - TELEGRAM_CHART_RENDERER=${TELEGRAM_CHART_RENDERER:-image}
+      - TELEGRAM_WIDGET_CHARTS=${TELEGRAM_WIDGET_CHARTS:-1}
+      - TELEGRAM_COLLAGE_COOLDOWN_SECONDS=${TELEGRAM_COLLAGE_COOLDOWN_SECONDS:-10}
+      - TELEGRAM_COLLAGE_MAX_TILES=${TELEGRAM_COLLAGE_MAX_TILES:-9}
+      - TELEGRAM_WEBAPP_URL=${TELEGRAM_WEBAPP_URL:-}
+      - APP_PUBLIC_URL=${APP_PUBLIC_URL:-}
+      # Service-zu-Service-API-Key (primary_api_key in telegram_service)
+      - TIKTOK_API_KEY=${TIKTOK_API_KEY:-}
+      - TIKTOK_API_KEYS=${TIKTOK_API_KEYS:-}
+      # Live-Alerts & signierte Stream-Links
+      - LIVE_ALERT_MIN_OFFLINE_MINUTES=${LIVE_ALERT_MIN_OFFLINE_MINUTES:-5}
+      - STREAM_LINK_TTL_SECONDS=${STREAM_LINK_TTL_SECONDS:-21600}
     depends_on:
       db:
         condition: service_healthy
@@ -234,20 +320,33 @@ services:
     container_name: toktracker_scheduler
     restart: unless-stopped
     logging: *default-logging
-    labels:
-      - autoheal=true
     stop_grace_period: 15s
     command: ["python", "-m", "services.scheduler.main"]
-    env_file:
-      - .env
+    # S-11: kein pauschales env_file mehr – der Scheduler braucht nur DB,
+    # Redis, Report-Ziel und Retention-/Analytics-Settings. Saemtliche
+    # Secrets (SESSION_SECRET, TELEGRAM_BOT_TOKEN, TIKTOK_*, MYSQL_ROOT_PASSWORD)
+    # bleiben ausserhalb dieses Containers. Defaults entsprechen shared/config.py.
     environment:
       - SERVICE_ROLE=scheduler
       - APP_TIMEZONE=${APP_TIMEZONE:-Europe/Berlin}
       - TZ=${APP_TIMEZONE:-Europe/Berlin}
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD fehlt - .env pruefen}@redis:6379/0
       - MYSQL_HOST=db
       - MYSQL_PORT=3306
+      - MYSQL_USER=${MYSQL_USER:-toktracker_user}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?MYSQL_PASSWORD fehlt - .env pruefen}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-toktracker}
+      - DB_POOL_MAX_SIZE=${DB_POOL_MAX_SIZE:-12}
+      - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT:-15.0}
       - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
+      # 24h-Report-Ziel (Versand laeuft ueber den Bot per RPC)
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      # Retention & Analytics-Snapshots
+      - CHAT_RETENTION_DAYS=${CHAT_RETENTION_DAYS:-7}
+      - API_CALLS_RETENTION_DAYS=${API_CALLS_RETENTION_DAYS:-30}
+      - ANALYTICS_SWR_ENABLED=${ANALYTICS_SWR_ENABLED:-1}
+      - ANALYTICS_REDIS_CACHE_ENABLED=${ANALYTICS_REDIS_CACHE_ENABLED:-1}
+      - ANALYTICS_STALE_TTL_SECONDS=${ANALYTICS_STALE_TTL_SECONDS:-300}
     depends_on:
       db:
         condition: service_healthy
@@ -271,8 +370,6 @@ services:
     container_name: toktracker_db
     restart: unless-stopped
     logging: *default-logging
-    labels:
-      - autoheal=true
     stop_grace_period: 60s
     environment:
       # Fail-fast statt stiller Default-Passwörter: Ohne .env startet der
@@ -322,25 +419,16 @@ services:
       - toktracker_net
 
   # ============================================================================
-  # 6c. Autoheal (startet als unhealthy markierte Container neu)
-  # Docker-Restart-Policies greifen nur bei Prozess-Exit, nicht bei
-  # unhealthy - ohne Autoheal bleibt ein haengender Dienst einfach rot.
-  # Opt-in pro Service ueber das Label `autoheal=true`.
+  # 6c. Autoheal – ENTFERNT (S-12)
+  # Autoheal benoetigt Schreibzugriffe auf die Docker-API (Container-Restart =
+  # POST) und mountete /var/run/docker.sock davor beschreibbar. Die Docker-API
+  # ist root-aequivalent; ein beschreibbarer Socket in einem Third-Party-Image
+  # ist ein inakzeptables Host-Risiko. Ueber den read-only docker-socket-proxy
+  # ist Autoheal funktional nicht abbildbar (POST=0). Die Restart-Policies
+  # (unless-stopped) und Healthchecks bleiben bestehen; ein Ersatz
+  # (z.B. Host-seitiges Monitoring oder ein dedizierter, eng begrenzter
+  # Write-Proxy) ist separat zu entscheiden.
   # ============================================================================
-  autoheal:
-    image: willfarrell/autoheal:1.2.0
-    container_name: toktracker_autoheal
-    restart: unless-stopped
-    logging: *default-logging
-    environment:
-      - AUTOHEAL_CONTAINER_LABEL=autoheal
-      # Keine Schwemme: max. ein Neustart alle 30s pro Container-Flut
-      - AUTOHEAL_INTERVAL=30
-      - AUTOHEAL_START_PERIOD=60
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - toktracker_net
 
   # ============================================================================
   # 7. Nginx Reverse Proxy (Öffentlich erreichbar über Port 80 & 443)
@@ -353,16 +441,20 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      # S-12: Docker-API nur noch lesend ueber den Socket-Proxy statt direktem
+      # Socket-Mount (docker-gen braucht GET /containers* und /events).
+      - DOCKER_HOST=tcp://docker-socket-proxy:2375
     volumes:
       - certs:/etc/nginx/certs:ro
       - vhost:/etc/nginx/vhost.d
       - html:/usr/share/nginx/html
       - ./nginx/gzip.conf:/etc/nginx/conf.d/zz-gzip.conf:ro
-      - /var/run/docker.sock:/tmp/docker.sock:ro
     networks:
       - toktracker_net
     depends_on:
       - app
+      - docker-socket-proxy
 
   # ============================================================================
   # 8. Legacy-Redirect von https://positronium.dev/track auf die eigene Subdomain
@@ -389,7 +481,13 @@ services:
   # 9. Let's Encrypt SSL Companion (Automatisches Zertifikat & Auto-Renewal)
   # ============================================================================
   acme-companion:
-    image: nginxproxy/acme-companion:2.8.0
+    # Eigener Layer (docker/acme-companion/Dockerfile) auf Basis
+    # nginxproxy/acme-companion:2.8.0: reload_nginx() ist dort als No-op
+    # ueberschrieben, weil der Socket-Proxy konsequent read-only bleibt
+    # (POST=0/EXEC=0). Das Reload uebernimmt der Sidecar nginx-cert-reloader.
+    build:
+      context: ./docker/acme-companion
+      dockerfile: Dockerfile
     container_name: toktracker_ssl
     restart: unless-stopped
     logging: *default-logging
@@ -398,12 +496,49 @@ services:
     volumes:
       - certs:/etc/nginx/certs:rw
       - acme:/etc/acme.sh
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - DEFAULT_EMAIL=${SSL_EMAIL}
       - NGINX_PROXY_CONTAINER=toktracker_nginx
+      # S-12: Docker-API nur noch lesend ueber den Socket-Proxy (GET
+      # /containers/* fuer Cert-Discovery, EVENTS fuer docker-gen -watch).
+      # Zertifikate landet weiterhin im gemeinsamen certs-Volume; der Reload
+      # erfolgt durch nginx-cert-reloader (SIGHUP auf den Nginx-Master).
+      - DOCKER_HOST=tcp://docker-socket-proxy:2375
     networks:
       - toktracker_net
+    depends_on:
+      - nginx-proxy
+      - docker-socket-proxy
+
+  # ============================================================================
+  # 9b. Nginx-Cert-Reloader (Sidecar fuer ACME-Reloads, S-12)
+  # Ueberwacht das certs-Volume und sendet bei jeder Cert-Aenderung SIGHUP an
+  # den Nginx-Master-Prozess – ohne Docker-Socket, ohne Netzwerk, read-only.
+  # WICHTIG: PID 1 im nginx-proxy-Container ist forego (nicht nginx) und
+  # forego behandelt SIGHUP als Teardown – das Skript adressiert deshalb
+  # gezielt den Nginx-Master ueber /proc/<pid>/cmdline im geteilten
+  # PID-Namespace (Details: docker/nginx-cert-reloader/reload-certs.sh).
+  # ============================================================================
+  nginx-cert-reloader:
+    image: alpine:3.21
+    container_name: toktracker_cert_reloader
+    restart: unless-stopped
+    logging: *default-logging
+    pid: service:nginx-proxy
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - CERT_RELOAD_INTERVAL_SECONDS=${CERT_RELOAD_INTERVAL_SECONDS:-15}
+    volumes:
+      - ./docker/nginx-cert-reloader/reload-certs.sh:/usr/local/bin/reload-certs.sh:ro
+      - certs:/etc/nginx/certs:ro
+    command: ["sh", "/usr/local/bin/reload-certs.sh"]
     depends_on:
       - nginx-proxy
 
@@ -415,6 +550,8 @@ volumes:
   mariadb_data:
     driver: local
   db_backups:
+    driver: local
+  redis_data:
     driver: local
   certs:
     driver: local

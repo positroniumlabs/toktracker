@@ -14,7 +14,6 @@ except ImportError:  # pragma: no cover - pymysql ist in Produktion installiert
     pymysql = None  # type: ignore
     PYMYSQL_AVAILABLE = False
 
-from shared.config import config
 from shared.db._base import get_db
 from shared.db.settings import get_telegram_access_mode
 from shared.permissions import (
@@ -369,8 +368,9 @@ def check_telegram_user_access(
     # Telegram-Usernamen sind recyclebar und verleihen hier keine Rechte –
     # weder aus DB-Zeilen noch aus der Env-Konfiguration (dort zählen nur
     # numerische IDs).
-    in_env_admin = telegram_id in config.env_allowed_telegram_ids
-
+    # Env-Admins werden ausschließlich durch init_db() initial bzw. per
+    # explizitem Break-Glass provisioniert (S-10). Dieser Access-Check darf
+    # bestehende Revokes/Löschungen niemals still überschreiben.
     is_group = bool(chat_id is not None and chat_id != telegram_id)
     source_note = (
         f"Gruppe: {chat_title or chat_id}" if is_group else "Privatchat"
@@ -387,16 +387,14 @@ def check_telegram_user_access(
         ).fetchone()
 
         if row:
-            new_role = ROLE_ADMIN if in_env_admin else normalize_role(row["role"])
-            new_allowed = 1 if in_env_admin else int(row["is_allowed"])
+            # Nur Metadaten aktualisieren: role/is_allowed bleiben die
+            # administrativ gesetzten Werte, auch für IDs aus der Env-Liste.
             conn.execute(
                 """
                 UPDATE telegram_users
                 SET telegram_id = ?,
                     username = COALESCE(NULLIF(?, ''), username),
                     first_name = COALESCE(NULLIF(?, ''), first_name),
-                    role = ?,
-                    is_allowed = ?,
                     last_seen_at = ?
                 WHERE id = ?
                 """,
@@ -404,22 +402,15 @@ def check_telegram_user_access(
                     telegram_id,
                     clean_uname,
                     clean_fname,
-                    new_role,
-                    new_allowed,
                     now,
                     row["id"],
                 ),
             )
             row_id = row["id"]
         else:
-            if in_env_admin:
-                initial_role = ROLE_ADMIN
-            elif mode == "public":
-                initial_role = ROLE_VIEWER
-            else:
-                initial_role = ROLE_USER
-            initial_allowed = 1 if in_env_admin else 0
-            note = "Aus .env autorisiert" if in_env_admin else f"Anfrage ({source_note})"
+            initial_role = ROLE_VIEWER if mode == "public" else ROLE_USER
+            initial_allowed = 0
+            note = f"Anfrage ({source_note})"
             cur = conn.execute(
                 """
                 INSERT INTO telegram_users (
@@ -455,7 +446,7 @@ def check_telegram_user_access(
 
         permission_grants: List[str] = []
         permission_denies: List[str] = []
-        if not in_env_admin and row_id:
+        if row_id:
             for perm_row in conn.execute(
                 """
                 SELECT permission, effect

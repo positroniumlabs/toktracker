@@ -9,7 +9,12 @@ duck-typed Event-Objekte, die direkt von `StreamerWorker` verarbeitet werden kö
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import os
+import secrets
+import time
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, Optional
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -30,6 +35,17 @@ class TikliveBridgeError(RuntimeError):
         super().__init__(f"{code}: {message}" if code else message)
         self.code = code
         self.message = message
+
+
+# Prozess-weite Client-Kennung für die Per-Client-Connection-Limits der Bridge
+# (F-12). Alle TikliveBridgeClient-Instanzen eines Ingest-Prozesses teilen sie.
+TIKLIVE_CLIENT_ID = f"ingest-{os.getpid()}-{secrets.token_hex(4)}"
+
+# Header-Namen der Bridge-Authentifizierung (F-12) – müssen zu services/tiklive
+# (src/server.ts) passen.
+HEADER_TIKLIVE_TIMESTAMP = "x-tiklive-timestamp"
+HEADER_TIKLIVE_SIGNATURE = "x-tiklive-signature"
+HEADER_TIKLIVE_CLIENT_ID = "x-tiklive-client-id"
 
 
 _BATTLE_ACTION_MAP: Dict[str, int] = {
@@ -172,6 +188,43 @@ def build_bridge_ws_url(
     return urlunparse(parsed._replace(query=query))
 
 
+def build_tiklive_auth_headers(
+    shared_secret: str,
+    method: str,
+    url: str,
+    client_id: str = TIKLIVE_CLIENT_ID,
+    now: Optional[float] = None,
+) -> Dict[str, str]:
+    """Erzeugt die HMAC-Auth-Header für einen /ws-Request an die Bridge (F-12).
+
+    Signiert wird ``"<ts>\\n<METHOD>\\n<path>[?query]"`` exakt so, wie der
+    Request auch auf der Leitung steht – die Bridge (services/tiklive)
+    berechnet denselben String und vergleicht per timingSafeEqual. Der
+    Zeitstempel begrenzt die Gültigkeit (Replay-Fenster der Bridge, Default
+    30s). Cookies landen bewusst NIEMALS in der URL, sondern nur im
+    ``x-tiktok-cookie``-Header.
+    """
+    secret = (shared_secret or "").strip()
+    if not secret:
+        raise TikliveBridgeError(
+            "AuthNotConfigured",
+            "TIKLIVE_SHARED_SECRET ist nicht gesetzt – die tiklive-Bridge "
+            "verweigert /ws-Verbindungen ohne HMAC-Authentifizierung (F-12).",
+        )
+    timestamp = str(int(now if now is not None else time.time()))
+    parsed = urlparse(url)
+    path_with_query = parsed.path or "/"
+    if parsed.query:
+        path_with_query += "?" + parsed.query
+    payload = f"{timestamp}\n{method.upper()}\n{path_with_query}"
+    signature = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return {
+        HEADER_TIKLIVE_TIMESTAMP: timestamp,
+        HEADER_TIKLIVE_SIGNATURE: signature,
+        HEADER_TIKLIVE_CLIENT_ID: client_id,
+    }
+
+
 class TikliveBridgeClient:
     """Async WebSocket client against `services/tiklive` for one streamer."""
 
@@ -184,6 +237,7 @@ class TikliveBridgeClient:
         ping_interval: float = 20.0,
         ping_timeout: float = 20.0,
         open_timeout: float = 15.0,
+        shared_secret: Optional[str] = None,
     ) -> None:
         self.bridge_url = bridge_url
         self.username = username.lstrip("@")
@@ -192,6 +246,12 @@ class TikliveBridgeClient:
         self.ping_interval = ping_interval
         self.ping_timeout = ping_timeout
         self.open_timeout = open_timeout
+        # Shared Secret für die HMAC-Auth der Bridge (F-12). Explizit per
+        # Parameter oder aus der Umgebung – so bleibt der Bestandaufruf in
+        # tiktok_service.py unverändert funktionsfähig.
+        self.shared_secret = (
+            shared_secret if shared_secret is not None else os.getenv("TIKLIVE_SHARED_SECRET", "")
+        ).strip()
         self._ws: Any = None
         self._closed = False
         self.connected = False
@@ -217,7 +277,12 @@ class TikliveBridgeClient:
         ws_url = build_bridge_ws_url(self.bridge_url, self.username, room_id=self.room_id)
         headers: Dict[str, str] = {}
         if self.cookie_header:
+            # Cookie ausschließlich als Header – niemals als Query-Parameter
+            # (F-12: Cookies dürfen nicht in URLs/Logs landen).
             headers["x-tiktok-cookie"] = self.cookie_header
+        # HMAC-Auth für /ws erzwingen (F-12): ohne Secret fail-fast mit
+        # klarer Meldung, statt in einen 401 der Bridge zu laufen.
+        headers.update(build_tiklive_auth_headers(self.shared_secret, "GET", ws_url))
 
         connect_kwargs: Dict[str, Any] = {
             "open_timeout": self.open_timeout,

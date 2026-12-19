@@ -77,8 +77,8 @@
                 <div class="announcement-text" id="pubBannerText">{{ (public_banner.text if public_banner else '') or 'Schalte erweiterte Analysen wie Chat-Intelligence, Streamer-Vergleiche und das Spender-Radar frei. Kontaktiere unseren Telegram-Bot für eine Freischaltung!' }}</div>
             </div>
             <div class="announcement-action">
-                {% if public_banner and public_banner.btn_url %}
-                <a id="pubBannerBtn" class="btn-link primary sm" href="{{ public_banner.btn_url }}" target="_blank" rel="noopener">
+                {% if public_banner and public_banner.btn_url and public_banner.btn_url.startswith('https://') %}
+                <a id="pubBannerBtn" class="btn-link primary sm" href="{{ public_banner.btn_url }}" target="_blank" rel="noopener noreferrer">
                     <span id="pubBannerBtnText">{{ (public_banner.btn_text if public_banner.btn_text else '') or 'Whitelist anfragen ↗' }}</span>
                 </a>
                 {% endif %}
@@ -541,5 +541,5 @@
     </div>
 </footer>
 
-<script src="static/public.js?v=2.6.0"></script>
+<script src="static/public.js?v=2.7.0"></script>
 {% endblock %}
