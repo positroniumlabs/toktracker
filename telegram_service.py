@@ -24,7 +24,6 @@ try:
         InlineKeyboardMarkup,
         InputMediaPhoto,
         Update,
-        WebAppInfo,
     )
     from telegram.constants import ChatType, ParseMode
     from telegram.ext import (
@@ -43,7 +42,6 @@ except ImportError:
     InlineKeyboardButton = Any  # type: ignore
     InlineKeyboardMarkup = Any  # type: ignore
     InputMediaPhoto = Any  # type: ignore
-    WebAppInfo = Any  # type: ignore
 
 from config import BASE_DIR, config
 from database import (
@@ -80,7 +78,6 @@ from database import (
     verify_telegram_identity,
 )
 from shared import bot_format as bf
-from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.bot_format import BRAND as BOT_BRAND
 from shared.bus import get_bus
 from shared.chart_collage import (
@@ -105,7 +102,6 @@ from shared.collage_sql import parse_collage_sql
 from shared.contracts import CHANNEL_LIVE_STATUS, PREFIX_ALERT_STREAMS
 from shared.monitor_client import monitor_client as monitor_manager
 from shared.permissions import (
-    PERM_BOT_ADMIN_LOGIN,
     PERM_BOT_ANALYTICS_VIEW,
     PERM_BOT_COLLAGE_RENDER,
     PERM_BOT_CRM_EDIT,
@@ -180,7 +176,6 @@ GROUP_TEXT_COMMANDS = frozenset(
         "workers",
         "id",
         "whoami",
-        "login",
         "allow",
         "revoke",
         "users",
@@ -332,9 +327,8 @@ class TelegramBotService:
     """
     Vollständig entkoppelter Telegram-Bot-Service auf Basis des offiziellen
     `python-telegram-bot` (v22+) SDKs inkl. `JobQueue` für den automatischen 24h-Bericht,
-    Gruppen-Support (`/befehl@BotName` & `@BotName befehl`), mehrstufiger
-    Zugriffskontrolle (`whitelist` per `[@]username` oder `id` vs. `public`) sowie
-    Telegram-basierter Admin-Panel-Authentifizierung (`/login` & 1-Klick-Freigabe).
+    Gruppen-Support (`/befehl@BotName` & `@BotName befehl`) sowie mehrstufiger
+    Zugriffskontrolle (`whitelist` per `[@]username` oder `id` vs. `public`).
     """
 
     def __init__(self) -> None:
@@ -425,7 +419,6 @@ class TelegramBotService:
 
             # Lese- & Analyse-Befehle
             self._app.add_handler(CommandHandler(["start", "help"], self._cmd_help))
-            self._app.add_handler(CommandHandler(["app", "miniapp"], self._cmd_miniapp))
             self._app.add_handler(CommandHandler(["id", "whoami"], self._cmd_whoami))
             self._app.add_handler(CommandHandler(["overview", "dashboard", "finanzen"], self._cmd_overview))
             self._app.add_handler(
@@ -459,7 +452,6 @@ class TelegramBotService:
             self._app.add_handler(CommandHandler("status", self._cmd_status))
 
             # Schreib- & Verwaltungs-Befehle (immer nur für Admins)
-            self._app.add_handler(CommandHandler("login", self._cmd_admin_login))
             self._app.add_handler(CommandHandler("add", self._cmd_add_streamer))
             self._app.add_handler(CommandHandler("track", self._cmd_track_streamer))
             self._app.add_handler(CommandHandler("stop", self._cmd_stop_streamer))
@@ -470,10 +462,6 @@ class TelegramBotService:
             self._app.add_handler(CommandHandler(["alert", "livealert", "livealerts"], self._cmd_alert))
             self._app.add_handler(CommandHandler(["streamurl", "streamurls"], self._cmd_streamurl))
 
-            # Callback-Handler für 1-Klick Admin-Login-Freigabe
-            self._app.add_handler(
-                CallbackQueryHandler(self._on_login_callback, pattern=r"^admin_login_(approve|reject):")
-            )
             # Callback-Handler für Stream-URLs bei Live-Alerts
             self._app.add_handler(
                 CallbackQueryHandler(self._on_alert_urls_callback, pattern=r"^alert_urls:")
@@ -543,7 +531,7 @@ class TelegramBotService:
             self._started_at = datetime.now().isoformat(timespec="seconds")
             self._log(
                 "INFO",
-                f"toktracker Telegram-Bot ({self._bot_username}) gestartet [Modus: {get_telegram_access_mode().upper()}, Admin-Auth: AKTIV].",
+                f"toktracker Telegram-Bot ({self._bot_username}) gestartet [Modus: {get_telegram_access_mode().upper()}].",
             )
 
         except Exception as exc:
@@ -575,7 +563,6 @@ class TelegramBotService:
             BotCommand("report", "📋 24h-Gesamtbericht (optional gruppe:<name>)"),
             BotCommand("status", "⚙️ Laufzeit-Status aller aktiven TikTokLive-Worker"),
             BotCommand("id", "📌 Eigene Telegram-ID, Gruppen-ID & Berechtigung"),
-            BotCommand("login", "🔐 [Admin] Einmal-Code für das Web-Admin-Panel erzeugen"),
             BotCommand("add", "➕ [Admin] Streamer hinzufügen & Live-Worker starten"),
             BotCommand("track", "▶️ [Admin] Live-Überwachung für einen Streamer starten"),
             BotCommand("stop", "⏹️ [Admin] Live-Überwachung für einen Streamer stoppen"),
@@ -586,8 +573,6 @@ class TelegramBotService:
             BotCommand("alert", "🔔 [Admin] Live-Alert für Streamer in diesem Chat verwalten"),
             BotCommand("streamurl", "📺 [Admin] Direkte FLV-/HLS-Stream-URLs für einen Streamer abrufen"),
         ]
-        if config.miniapp_enabled:
-            commands.append(BotCommand("app", "📱 Mini-App: Live-Matches & Einnahmen"))
         try:
             await self._app.bot.set_my_commands(commands, scope=BotCommandScopeDefault())
             await self._app.bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
@@ -906,7 +891,7 @@ class TelegramBotService:
         self._live_alert_lock = None
 
     # =================================================================
-    # TELEGRAM ADMIN-PANEL AUTHENTIFIZIERUNG (OTP + 1-KLICK FREIGABE)
+    # ADMIN-CHAT-IDS (operative Alerts, z.B. Speicherplatz-Warnungen)
     # =================================================================
 
     def _resolve_admin_chat_ids(self, identifier_hint: Optional[str] = None) -> List[int]:
@@ -936,165 +921,6 @@ class TelegramBotService:
         if hint and matched_ids:
             return sorted(matched_ids)
         return sorted(all_admin_ids)
-
-    async def send_admin_login_challenge(
-        self,
-        identifier_hint: Optional[str] = None,
-        client_info: str = "Web-Browser",
-    ) -> Dict[str, Any]:
-        """Erzeugt eine Challenge und sendet OTP und Freigabe an die Admin-Chats."""
-        challenge = admin_auth_manager.create_challenge(client_info=client_info)
-        cid = challenge["challenge_id"]
-        code = challenge["code"]
-
-        if self._state != "running" or not self._app:
-            admin_auth_manager.reject_challenge(cid, "system")
-            self._log("WARNING", "[Admin-Login] Code nicht zustellbar: Telegram-Bot ist nicht verbunden.")
-            return {
-                "ok": False,
-                "error": "Der Login-Code konnte nicht zugestellt werden, weil der Telegram-Bot nicht verbunden ist.",
-                "delivered_count": 0,
-                "bot_running": False,
-                "bot_username": self._bot_username,
-            }
-
-        target_ids = await asyncio.to_thread(self._resolve_admin_chat_ids, identifier_hint)
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "✅ LOGIN FREIGEBEN",
-                        callback_data=f"admin_login_approve:{cid}",
-                    ),
-                    InlineKeyboardButton(
-                        "❌ ABLEHNEN",
-                        callback_data=f"admin_login_reject:{cid}",
-                    ),
-                ]
-            ]
-        )
-
-        msg_html = (
-            bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
-            + "\n<b>LOGIN-ANFRAGE</b>\n"
-            + bf.kv_table(
-                [
-                    ("CODE", code),
-                    ("ANFRAGE", client_info),
-                    ("GÜLTIG", "10 MINUTEN"),
-                ]
-            )
-            + "\n<i>Code im Browser eingeben oder Login direkt bestätigen.</i>"
-            + "\n"
-            + bf.footer()
-        )
-
-        delivered = 0
-        for chat_id in target_ids:
-            try:
-                await self._app.bot.send_message(
-                    chat_id=chat_id,
-                    text=msg_html,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=keyboard,
-                )
-                delivered += 1
-            except Exception as exc:
-                self._log("INFO", f"Login-Code konnte nicht an Admin-Chat {chat_id} gesendet werden: {exc}")
-
-        if delivered > 0:
-            self._log("INFO", f"Admin-Login-Code an {delivered} Admin-Chat(s) gesendet.")
-            result = {
-                "ok": True,
-                "challenge_id": cid,
-                "delivered_count": delivered,
-                "bot_running": True,
-                "bot_username": self._bot_username,
-                "expires_in": AdminAuthManager.CHALLENGE_TTL_SECONDS,
-                "message": f"Einmal-Code & Freigabe-Anfrage an {delivered} Admin-Chat(s) gesendet.",
-            }
-            if challenge.get("client_token"):
-                result["client_token"] = challenge["client_token"]
-            return result
-
-        admin_auth_manager.reject_challenge(cid, "system")
-        self._log("WARNING", "[Admin-Login] Code nicht zustellbar: kein Admin-Chat erreicht.")
-        return {
-            "ok": False,
-            "error": "Der Login-Code konnte an keinen Administrator-Chat zugestellt werden.",
-            "delivered_count": 0,
-            "bot_running": True,
-            "bot_username": self._bot_username,
-        }
-
-    async def _cmd_admin_login(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Verweist auf den browser-gebundenen Login, statt eine verwaiste Challenge zu erzeugen."""
-        if not update.effective_message or not update.effective_user:
-            return
-        access = await self._authorize(update, require_permission=PERM_BOT_ADMIN_LOGIN)
-        if not access:
-            return
-
-        await update.effective_message.reply_text(
-            bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
-            + "\n<b>LOGIN IN DER MINI-APP STARTEN</b>\n\n"
-            "Starte die Anmeldung in der Mini-App. Der Einmal-Code und die "
-            "Freigabe-Anfrage werden automatisch an deine Admin-Chats gesendet.\n\n"
-            "<i>Der Code ist aus Sicherheitsgründen nur zusammen mit der im Browser "
-            "gestarteten Login-Anfrage gültig.</i>\n"
-            + bf.footer(),
-            parse_mode=ParseMode.HTML,
-        )
-
-    async def _on_login_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        query = update.callback_query
-        if not query or not query.data or not update.effective_user:
-            return
-
-        tg_user = update.effective_user
-        access = await self._resolve_access(
-            tg_user,
-            int(update.effective_chat.id) if update.effective_chat else int(tg_user.id),
-        )
-        if not access.get("allowed") or PERM_BOT_ADMIN_LOGIN not in access["permissions"]:
-            await query.answer("⛔ Nur Administratoren dürfen Logins freigeben.", show_alert=True)
-            return
-
-        action_part, cid = query.data.split(":", 1)
-        admin_label = f"@{tg_user.username}" if tg_user.username else (tg_user.first_name or str(tg_user.id))
-
-        if action_part == "admin_login_approve":
-            ch = admin_auth_manager.approve_challenge(cid, admin_label=admin_label)
-            if not ch:
-                await query.answer("Diese Login-Anfrage ist bereits abgelaufen oder wurde verwendet.", show_alert=True)
-                return
-            await query.answer("Admin-Login freigegeben!")
-            self._log("INFO", f"Admin-Panel Login per 1-Klick freigegeben von {admin_label}.")
-            try:
-                await query.edit_message_text(
-                    bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
-                    + "\n✅ <b>LOGIN FREIGEGEBEN</b>\n\n"
-                    f"▪ Bestätigt durch: <code>{html.escape(admin_label)}</code>\n"
-                    f"▪ Zeitpunkt: <code>{datetime.now().strftime('%H:%M:%S')}</code>\n\n"
-                    "<i>Der Browser wird automatisch weitergeleitet.</i>\n"
-                    + bf.footer(),
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-        else:
-            admin_auth_manager.reject_challenge(cid, admin_label=admin_label)
-            await query.answer("Login-Anfrage abgelehnt.")
-            self._log("INFO", f"Admin-Panel Login abgelehnt von {admin_label}.")
-            try:
-                await query.edit_message_text(
-                    bf.header(bf.SEC_ADMIN, "🔐 ADMIN-LOGIN")
-                    + f"\n⛔ <b>LOGIN-ANFRAGE ABGELEHNT</b> · <code>{html.escape(admin_label)}</code>\n"
-                    + bf.footer(),
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
 
     # =================================================================
     # ZUGRIFFSKONTROLLE & AUTORISIERUNG (PRIVATCHAT & GRUPPEN)
@@ -1504,8 +1330,6 @@ class TelegramBotService:
             await self._cmd_status(update, context)
         elif cmd in ("id", "whoami"):
             await self._cmd_whoami(update, context)
-        elif cmd == "login":
-            await self._cmd_admin_login(update, context)
         elif cmd == "allow":
             await self._cmd_allow_user(update, context)
         elif cmd == "revoke":
@@ -1705,8 +1529,6 @@ class TelegramBotService:
             "▪ 🎁 <code>/gifts [streamer]</code> — Gift-Ticker der letzten Geschenke",
             "▪ 📌 <code>/id</code> — eigene User- und Gruppen-ID prüfen",
         ]
-        if config.miniapp_enabled:
-            public_lines.insert(3, "▪ 📱 <code>/app</code> — Mini-App öffnen")
         sections.append(bf.eyebrow("🌐 01 / ÖFFENTLICH") + "\n" + "\n".join(public_lines))
 
         if PERM_BOT_ANALYTICS_VIEW in perms:
@@ -1730,8 +1552,6 @@ class TelegramBotService:
             )
 
         admin_lines: List[str] = []
-        if PERM_BOT_ADMIN_LOGIN in perms:
-            admin_lines.append("▪ 🔐 <code>/login</code> — Einmal-Code für das Web-Panel")
         if PERM_BOT_COLLAGE_RENDER in perms:
             admin_lines.append(
                 "▪ 🖼️ <code>/collage</code> — Bilderkollage-Builder &amp; Presets (<code>/collage help</code> für SQL)"
@@ -1767,128 +1587,22 @@ class TelegramBotService:
 
         buttons = []
         webapp_url = (config.telegram_webapp_url or "").strip()
-        if config.miniapp_enabled and webapp_url:
-            if webapp_url.lower().startswith("https://"):
-                buttons.append([
-                    InlineKeyboardButton(
-                        text="📱 MINI-APP ÖFFNEN",
-                        web_app=WebAppInfo(url=webapp_url),
-                    )
-                ])
-            else:
-                buttons.append([
-                    InlineKeyboardButton(
-                        text="🌐 WEB-APP ÖFFNEN",
-                        url=webapp_url,
-                    )
-                ])
+        if webapp_url:
+            # Bewusst nur ein normaler URL-Button aufs Web-Panel: Die
+            # Telegram-Mini-App (web_app-Button) wurde entfernt,
+            # TELEGRAM_WEBAPP_URL bleibt als Web-Panel-Link erhalten.
+            buttons.append([
+                InlineKeyboardButton(
+                    text="🌐 WEB-PANEL ÖFFNEN",
+                    url=webapp_url,
+                )
+            ])
 
         reply_markup = InlineKeyboardMarkup(buttons) if buttons else None
 
         await self._send_with_optional_banner(
             bot=context.bot,
             chat_id=chat_id,
-            html_text=text,
-            banner_path=WELCOME_BANNER_PATH,
-            reply_to_message_id=update.effective_message.message_id if is_grp else None,
-            reply_markup=reply_markup,
-        )
-
-    async def _cmd_miniapp(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_message or not update.effective_chat:
-            return
-        access = await self._authorize(update, require_permission=PERM_BOT_PUBLIC_VIEW)
-        if not access:
-            return
-
-        is_grp = self._is_group_chat(update)
-        webapp_url = (config.telegram_webapp_url or "").strip()
-
-        if not config.miniapp_enabled:
-            buttons = []
-            if webapp_url:
-                buttons.append([
-                    InlineKeyboardButton(
-                        text="🌐 WEB-PANEL ÖFFNEN",
-                        url=webapp_url,
-                    )
-                ])
-            text = (
-                bf.header(bf.SEC_PUBLIC, "📱 MINI-APP")
-                + "\n<b>MINI-APP EINGEFROREN</b>\n\n"
-                "Die Telegram Mini-App wird nicht mehr weiterentwickelt.\n"
-                "Nutze das responsive TT-INTELLIGENCE Web-Panel im Browser.\n\n"
-                + bf.kv_table(
-                    [
-                        ("STATUS", "LEGACY / EINGEFROREN"),
-                        ("WEB-PANEL", "PUBLIC · STATS · RADAR"),
-                        ("MOBILE", "RESPONSIVE WEB-APP"),
-                    ]
-                )
-                + "\n"
-                + bf.rule()
-            )
-            if webapp_url:
-                text += f"\n<code>{html.escape(webapp_url)}</code>"
-            text += "\n" + bf.footer()
-            await self._send_with_optional_banner(
-                bot=context.bot,
-                chat_id=update.effective_chat.id,
-                html_text=text,
-                banner_path=WELCOME_BANNER_PATH,
-                reply_to_message_id=update.effective_message.message_id if is_grp else None,
-                reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
-            )
-            return
-
-        buttons = []
-        if webapp_url:
-            if webapp_url.lower().startswith("https://"):
-                buttons.append([
-                    InlineKeyboardButton(
-                        text="📱 MINI-APP ÖFFNEN",
-                        web_app=WebAppInfo(url=webapp_url),
-                    )
-                ])
-            else:
-                buttons.append([
-                    InlineKeyboardButton(
-                        text="🌐 WEB-APP ÖFFNEN",
-                        url=webapp_url,
-                    )
-                ])
-
-        reply_markup = InlineKeyboardMarkup(buttons) if buttons else None
-
-        text = (
-            bf.header(bf.SEC_PUBLIC, "📱 MINI-APP")
-            + "\n<b>TT-INTELLIGENCE MOBILE</b>\n\n"
-            "Live-Battles, Punktestände und Einnahmen direkt in Telegram.\n\n"
-            + bf.kv_table(
-                [
-                    ("LIVE-MATCHES", "PUNKTE · MVPS"),
-                    ("EINNAHMEN", "NETTO € / $"),
-                    ("MONITOR", "ZUSCHAUER · STATUS"),
-                    ("RADAR", "WHALES · ALERTS"),
-                ]
-            )
-            + "\n"
-            + bf.rule()
-        )
-        if webapp_url:
-            text += f"\n<code>{html.escape(webapp_url)}</code>\n\nTippe auf den Button, um die Mini-App zu starten."
-        else:
-            text += (
-                "\n<i>Hinweis:</i> Es ist noch keine <code>TELEGRAM_WEBAPP_URL</code> hinterlegt.\n"
-                f"Browser-Aufruf: <code>http://localhost:{config.app_port}/miniapp</code>\n\n"
-                "Für die native Telegram-WebApp in der <code>.env</code> setzen:\n"
-                "<code>TELEGRAM_WEBAPP_URL=https://deine-domain.de/miniapp</code>"
-            )
-        text += "\n" + bf.footer()
-
-        await self._send_with_optional_banner(
-            bot=context.bot,
-            chat_id=update.effective_chat.id,
             html_text=text,
             banner_path=WELCOME_BANNER_PATH,
             reply_to_message_id=update.effective_message.message_id if is_grp else None,

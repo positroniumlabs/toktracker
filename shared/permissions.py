@@ -91,7 +91,6 @@ PERM_BOT_CRM_EDIT = "bot.crm.edit"
 PERM_BOT_STREAMERS_MANAGE = "bot.streamers.manage"
 PERM_BOT_USERS_MANAGE = "bot.users.manage"
 PERM_BOT_SETTINGS_MANAGE = "bot.settings.manage"
-PERM_BOT_ADMIN_LOGIN = "bot.admin.login"
 # Ressourcenintensives Bild-Rendering: absichtlich nur in der Admin-Rolle.
 PERM_BOT_COLLAGE_RENDER = "bot.collage.render"
 # On-Demand Abfrage der Live-Stream-URLs (FLV/HLS/.m3u) für VLC/Mediaplayer.
@@ -128,7 +127,6 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     PERM_BOT_STREAMERS_MANAGE,
     PERM_BOT_USERS_MANAGE,
     PERM_BOT_SETTINGS_MANAGE,
-    PERM_BOT_ADMIN_LOGIN,
     PERM_BOT_COLLAGE_RENDER,
     PERM_BOT_STREAMURL_VIEW,
 })
@@ -184,7 +182,6 @@ PERMISSION_LABELS: Dict[str, str] = {
     PERM_BOT_STREAMERS_MANAGE: "Bot: Streamer & Live-Alerts verwalten",
     PERM_BOT_USERS_MANAGE: "Bot: Whitelist & Rollen verwalten",
     PERM_BOT_SETTINGS_MANAGE: "Bot: Zugriffsmodus umschalten",
-    PERM_BOT_ADMIN_LOGIN: "Bot: Web-Admin-Login freigeben",
     PERM_BOT_COLLAGE_RENDER: "Bot: Bilderkollagen rendern (ressourcenintensiv)",
     PERM_BOT_STREAMURL_VIEW: "Bot: Live-Stream-URLs (FLV/HLS) abfragen",
 }
@@ -198,7 +195,6 @@ PERMISSION_LABELS: Dict[str, str] = {
 
 BOT_COMMAND_PERMISSIONS: Dict[str, Optional[str]] = {
     "help": PERM_BOT_PUBLIC_VIEW,
-    "miniapp": PERM_BOT_PUBLIC_VIEW,
     "whoami": None,  # Zeigt nur den eigenen Status und bleibt immer erreichbar.
     "streamers": PERM_BOT_PUBLIC_VIEW,
     "live": PERM_BOT_PUBLIC_VIEW,
@@ -214,7 +210,6 @@ BOT_COMMAND_PERMISSIONS: Dict[str, Optional[str]] = {
     "vip": PERM_BOT_RADAR_VIEW,
     "loyalty": PERM_BOT_RADAR_VIEW,
     "status": PERM_BOT_SYSTEM_VIEW,
-    "login": PERM_BOT_ADMIN_LOGIN,
     "add": PERM_BOT_STREAMERS_MANAGE,
     "track": PERM_BOT_STREAMERS_MANAGE,
     "stop": PERM_BOT_STREAMERS_MANAGE,
@@ -229,8 +224,6 @@ BOT_COMMAND_PERMISSIONS: Dict[str, Optional[str]] = {
 BOT_COMMAND_ALIASES: Dict[str, str] = {
     "start": "help",
     "help": "help",
-    "app": "miniapp",
-    "miniapp": "miniapp",
     "id": "whoami",
     "whoami": "whoami",
     "overview": "overview",
@@ -276,7 +269,6 @@ BOT_COMMAND_ALIASES: Dict[str, str] = {
     "status": "status",
     "worker": "status",
     "workers": "status",
-    "login": "login",
     "add": "add",
     "track": "track",
     "stop": "stop",
@@ -293,7 +285,6 @@ BOT_COMMAND_ALIASES: Dict[str, str] = {
 
 BOT_COMMAND_LABELS: Dict[str, str] = {
     "help": "/help, /start",
-    "miniapp": "/app, /miniapp",
     "whoami": "/id, /whoami",
     "streamers": "/streamers, /channels, /liste",
     "live": "/live",
@@ -310,7 +301,6 @@ BOT_COMMAND_LABELS: Dict[str, str] = {
     "vip": "/vip",
     "loyalty": "/loyalty, /switchers",
     "status": "/status, /worker",
-    "login": "/login",
     "add": "/add",
     "track": "/track",
     "stop": "/stop",

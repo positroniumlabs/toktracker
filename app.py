@@ -19,13 +19,11 @@ from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Requ
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
 
 from config import config
 from database import (
     authenticate_web_user,
     build_streamer_bot_report,
-    check_telegram_user_access,
     create_streamer_group,
     delete_streamer,
     delete_streamer_group,
@@ -79,8 +77,6 @@ from schemas import (
     DailyBotReportResponse,
     DonorCRMUpdateRequest,
     GiftCreateRequest,
-    MiniAppAuthRequest,
-    MiniAppVerifyCodeRequest,
     PasswordLoginPayload,
     StreamerCreateRequest,
     StreamerGroupCreateRequest,
@@ -95,7 +91,6 @@ from shared.api_deps import (
     match_configured_api_key,
     provided_api_key,
     require_permission,
-    resolve_access_payload,
     session_payload_from_request,
     verify_admin_or_api_key,  # noqa: F401 - Re-Export für Abwärtskompatibilität
     verify_session_token,
@@ -130,7 +125,6 @@ from shared.permissions import (
     ROLE_MODERATOR,
     ROLE_PERMISSIONS,
     ROLE_USER,
-    ROLE_VIEWER,
     ROLES,
     has_permission,
     is_blocked,
@@ -190,26 +184,6 @@ TIKTOK_GIFT_CATALOG = [
     {"id": 5997, "name": "Lion", "diamonds": 29999},
     {"id": 9999, "name": "TikTok Universe", "diamonds": 44999},
 ]
-
-
-class TelegramLoginRequestPayload(BaseModel):
-    identifier: Optional[str] = None
-
-
-class TelegramLoginVerifyPayload(BaseModel):
-    code: str = Field(..., min_length=4, max_length=64)
-    challenge_id: str = Field(..., min_length=8, max_length=64)
-    client_token: str = Field(..., min_length=16, max_length=128)
-
-
-class TelegramWidgetAuthPayload(BaseModel):
-    id: int = Field(..., description="Telegram User ID")
-    first_name: str = Field("", description="Vorname")
-    last_name: Optional[str] = Field(None, description="Nachname")
-    username: Optional[str] = Field(None, description="Telegram @username")
-    photo_url: Optional[str] = Field(None, description="Profilbild URL")
-    auth_date: int = Field(..., description="Unix Timestamp der Authentifizierung")
-    hash: str = Field(..., description="Kryptografische Signatur von Telegram")
 
 
 @asynccontextmanager
@@ -289,8 +263,6 @@ templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 
 # Marken-Konstanten zentral in allen Templates verfügbar machen.
 templates.env.globals.update(brand_context())
-# Feature-Flags live aus der Config lesen (ermöglicht Tests/Umconfig ohne Neustart).
-templates.env.globals["miniapp_enabled"] = lambda: config.miniapp_enabled
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -545,20 +517,49 @@ async def track_page_views_middleware(request: Request, call_next):
     return response
 
 
+# Dauerhaft entfernte Telegram-Mini-App- und Telegram-Login-Pfade. Sie antworten
+# bewusst mit 404 statt auf /login umzuleiten – auch bei aktiver Zugriffssperre
+# und unabhängig von einem Session-Cookie. Die Liste enthält ausschließlich
+# entfernte Pfade; fachliche Routen gehören nicht hierher.
+_RETIRED_PATHS = frozenset({
+    "/miniapp",
+    "/webapp",
+    "/app",
+})
+_RETIRED_PREFIXES = (
+    "/api/miniapp",
+    "/api/auth/telegram",
+)
+
+
+def _is_retired_path(path: str) -> bool:
+    """True für entfernte Mini-App-/Telegram-Login-Pfade (antworten immer 404)."""
+    candidate = (path or "").rstrip("/") or "/"
+    if candidate in _RETIRED_PATHS:
+        return True
+    return any(
+        candidate == prefix or candidate.startswith(prefix + "/")
+        for prefix in _RETIRED_PREFIXES
+    )
+
+
 @app.middleware("http")
 async def access_gate_middleware(request: Request, call_next):
     """
-    Zugriffssperre (ACCESS_GATE=whitelist): Nur freigeschaltete Telegram-Nutzer
+    Zugriffssperre (ACCESS_GATE=whitelist): Nur freigeschaltete Nutzer
     bzw. Inhaber des API-Keys kommen an die App. Nicht freigeschaltete Besucher
     werden auf /login umgeleitet, API-Aufrufe erhalten 401.
 
     Als zuletzt registrierte Middleware liegt sie außerhalb der Analytics-Middleware:
     abgewiesene Anfragen erzeugen damit keine Page-View-/API-Log-Einträge.
     """
+    path = request.url.path
+    if _is_retired_path(path):
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
     if not config.has_access_gate:
         return await call_next(request)
 
-    path = request.url.path
     # API-Only: Es existiert keine Weboberfläche. Nicht-API-Pfade antworten mit
     # 404 statt mit einem Login-Redirect (der dann selbst ins Leere liefe).
     if config.api_only and path != "/robots.txt" and not path.startswith("/api/"):
@@ -593,7 +594,7 @@ async def access_gate_middleware(request: Request, call_next):
                 response = JSONResponse(
                     status_code=401,
                     content={
-                        "detail": "Zugang nur für freigeschaltete Nutzer. Bitte über /login per Telegram anmelden.",
+                        "detail": "Zugang nur für freigeschaltete Nutzer. Bitte melde dich unter /login mit deinem lokalen Konto an.",
                         "access_gate": True,
                     },
                 )
@@ -603,7 +604,7 @@ async def access_gate_middleware(request: Request, call_next):
                     target = f"{path}?{request.url.query}"
                 response = RedirectResponse(
                     url=_login_url(
-                        error="Zugang nur für freigeschaltete Nutzer – bitte per Telegram anmelden.",
+                        error="Zugang nur für freigeschaltete Nutzer – bitte mit deinem lokalen Konto unter /login anmelden.",
                         next_url=target,
                     ),
                     status_code=302,
@@ -661,9 +662,6 @@ async def base_path_middleware(request: Request, call_next):
             request.scope["path"] = new_path
             request.scope["raw_path"] = new_path.encode("utf-8")
 
-    if new_path.startswith("/api/miniapp") and not config.miniapp_enabled:
-        return JSONResponse(status_code=404, content={"detail": "Not Found"})
-
     response = await call_next(request)
 
     if prefix:
@@ -682,41 +680,29 @@ async def base_path_middleware(request: Request, call_next):
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
-    path = request.url.path.rstrip("/")
-    is_miniapp = path == "/miniapp" or path.endswith("/miniapp")
-    frame_ancestors = (
-        "https://web.telegram.org https://webk.telegram.org https://*.telegram.org"
-        if is_miniapp
-        else "'none'"
-    )
 
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    if is_miniapp:
-        # Telegram Web bindet die Mini-App als Cross-Origin-Frame ein.
-        if "X-Frame-Options" in response.headers:
-            del response.headers["X-Frame-Options"]
-    else:
-        response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://telegram.org; "
+        "script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: https:; "
         "font-src 'self' data:; "
         "connect-src 'self'; "
         "media-src 'self' https:; "
-        "frame-src https://oauth.telegram.org https://telegram.org; "
-        f"frame-ancestors {frame_ancestors}; "
+        "frame-src 'none'; "
+        "frame-ancestors 'none'; "
         "base-uri 'self'; "
         "form-action 'self'",
     )
     if _request_is_https(request):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     if request.url.path.startswith(
-        ("/api/auth", "/api/miniapp/auth", "/api/account", "/api/v1/account", "/account/")
+        ("/api/auth", "/api/account", "/api/v1/account", "/account/")
     ):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
@@ -774,7 +760,7 @@ def _resolve_post_login_redirect(next_value: Optional[str], role: Optional[str])
 
 
 def _identity_from_session(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Einheitliche Identitäts-/Rechte-Antwort für /api/auth/me und die Mini-App."""
+    """Einheitliche Identitäts-/Rechte-Antwort für /api/auth/me."""
     if not payload:
         return {
             "authenticated": False,
@@ -952,34 +938,6 @@ def public_panel(request: Request):
     )
 
 
-@ui_route("/miniapp", response_class=HTMLResponse, include_in_schema=False)
-@ui_route("/webapp", response_class=HTMLResponse, include_in_schema=False)
-@ui_route("/app", response_class=HTMLResponse, include_in_schema=False)
-async def miniapp_page(request: Request):
-    """
-    Mobile-First Telegram Mini-App & WebApp (/miniapp).
-
-    Die Mini-App ist eingefroren (Legacy). Bei ``MINIAPP_ENABLED=0`` (Default)
-    leiten alle Einstiegspfade auf das responsive Web-Panel um. Der alte
-    Telegram-WebApp-Link bleibt damit funktionsfähig, ohne die Mini-App weiter
-    als Standardoberfläche zu bewerben.
-    """
-    if not config.miniapp_enabled:
-        return RedirectResponse(url=_login_url(next_url="/public"), status_code=302)
-
-    tg_diag = telegram_bot_service.get_diagnostics()
-    bot_username = _telegram_bot_username(tg_diag)
-    return templates.TemplateResponse(
-        request=request,
-        name="miniapp.html",
-        context={
-            "telegram_bot_username": f"@{bot_username}" if bot_username else "",
-            "telegram_state": tg_diag.get("state") or "offline",
-            "webapp_url": config.telegram_webapp_url or "",
-        },
-    )
-
-
 @app.get("/robots.txt", include_in_schema=False)
 async def robots_txt():
     """Während der Sperre: alles verbieten. Sonst: Indexierung erlauben."""
@@ -1001,7 +959,7 @@ async def admin_login_page(
     request: Request,
     toktracker_admin_session: Optional[str] = Cookie(default=None),
 ):
-    """Login-Seite (/login) für Telegram- und lokale Web-Konten."""
+    """Login-Seite (/login) für lokale Web-Konten."""
     next_value = request.query_params.get("next")
     session_payload = await asyncio.to_thread(verify_session_token, toktracker_admin_session)
     if session_payload:
@@ -1017,7 +975,6 @@ async def admin_login_page(
         name="login.html",
         context={
             "telegram_bot_username": bot_username,
-            "telegram_oauth_configured": bool(config.telegram_bot_token and bot_username),
             "telegram_state": tg_diag.get("state") or "offline",
             "has_admin_password": bool(config.admin_password),
             "local_login_enabled": True,
@@ -1376,223 +1333,6 @@ async def chat_intelligence_page(
     )
 
 
-# =====================================================================
-# 1b. TELEGRAM ADMIN-AUTH ENDPOINTS (/api/auth/telegram/*)
-# =====================================================================
-
-@app.post(
-    "/api/auth/telegram/request",
-    tags=["Admin Authentication"],
-    summary="Fordert einen 6-stelligen Einmal-Code & 1-Klick-Freigabe über den Telegram-Bot an",
-    dependencies=[Depends(_rate_limited("auth_telegram_request", 5, AUTH_LIMIT_WINDOW))],
-)
-async def api_auth_telegram_request(request: Request, payload: TelegramLoginRequestPayload):
-    init_db()
-    client_host = _extract_client_ip(request)
-    ua = (request.headers.get("user-agent") or "")[:48]
-    client_info = f"{client_host} ({ua})" if ua else client_host
-
-    res = await telegram_bot_service.send_admin_login_challenge(
-        identifier_hint=payload.identifier,
-        client_info=client_info,
-    )
-    if not res.get("ok"):
-        raise HTTPException(
-            status_code=503,
-            detail=res.get("error") or "Der Login-Code konnte nicht zugestellt werden.",
-        )
-    if res.get("ok"):
-        try:
-            client_ip = _extract_client_ip(request)
-            salt = config.session_secret or "toktracker_salt_2026"
-            ip_hash = hashlib.sha256(f"{client_ip}:{salt}".encode("utf-8")).hexdigest()[:20]
-            await asyncio.to_thread(
-                record_bot_session,
-                session_type="telegram_login_challenge",
-                telegram_id=None,
-                username=payload.identifier or "",
-                first_name="",
-                client_ip_hash=ip_hash,
-                status="pending",
-            )
-        except Exception:
-            pass
-    return res
-
-
-@app.get(
-    "/api/auth/telegram/poll",
-    tags=["Admin Authentication"],
-    summary="Prüft, ob die Login-Anfrage in Telegram per 1-Klick-Button freigegeben wurde",
-    dependencies=[Depends(_rate_limited("auth_telegram_poll", 120, AUTH_LIMIT_WINDOW))],
-)
-def api_auth_telegram_poll(
-    request: Request,
-    challenge_id: str = Query(..., min_length=8, max_length=64),
-    client_token: str = Header(..., min_length=16, max_length=128, alias="X-Auth-Client-Token"),
-    next_url: Optional[str] = Query(default=None, alias="next"),
-):
-    poll_res = admin_auth_manager.poll_challenge(challenge_id, client_token)
-    if poll_res.get("status") == "unauthorized":
-        raise HTTPException(status_code=403, detail="Ungültiges Browser-Token für diese Login-Challenge.")
-    if poll_res.get("status") == "approved":
-        try:
-            record_bot_session(
-                session_type="telegram_login_challenge",
-                status="approved",
-                details_json=json.dumps({"approved_by": poll_res.get("admin_label")}),
-            )
-        except Exception:
-            pass
-        resp = JSONResponse(
-            content={
-                "ok": True,
-                "status": "approved",
-                "redirect": _resolve_post_login_redirect(next_url, ROLE_ADMIN),
-            }
-        )
-        _set_admin_session_cookie(resp, admin_label=poll_res.get("admin_label", "telegram_admin"), request=request)
-        return resp
-    return {"ok": True, "status": poll_res.get("status", "pending")}
-
-
-@app.post(
-    "/api/auth/telegram/verify",
-    tags=["Admin Authentication"],
-    summary="Prüft den 6-stelligen Telegram Einmal-Code und setzt das Admin-Session-Cookie",
-    dependencies=[Depends(_rate_limited("auth_telegram_verify", 10, AUTH_LIMIT_WINDOW))],
-)
-async def api_auth_telegram_verify(
-    request: Request,
-    payload: TelegramLoginVerifyPayload,
-    next_url: Optional[str] = Query(default=None, alias="next"),
-):
-    admin_label = await asyncio.to_thread(
-        admin_auth_manager.verify_code,
-        code=payload.code,
-        challenge_id=payload.challenge_id,
-        client_token=payload.client_token,
-    )
-    if not admin_label:
-        raise HTTPException(
-            status_code=401,
-            detail="Ungültiger oder abgelaufener Einmal-Code. Bitte fordere einen neuen Code per Telegram (/login) an.",
-        )
-
-    await reset_rate_limit("auth_telegram_verify", _extract_client_ip(request))
-    resp = JSONResponse(
-        content={
-            "ok": True,
-            "admin": admin_label,
-            "redirect": _resolve_post_login_redirect(next_url, ROLE_ADMIN),
-        }
-    )
-    _set_admin_session_cookie(resp, admin_label=admin_label, request=request)
-    return resp
-
-
-@app.post(
-    "/api/auth/telegram/widget",
-    tags=["Admin Authentication"],
-    summary="Verifiziert Authentifizierung über das offizielle Telegram Login Widget (OAuth Flow)",
-    dependencies=[Depends(_rate_limited("auth_telegram_widget", 20, AUTH_LIMIT_WINDOW))],
-)
-def api_auth_telegram_widget(
-    request: Request,
-    payload: TelegramWidgetAuthPayload,
-    next_url: Optional[str] = Query(default=None, alias="next"),
-):
-    init_db()
-    auth_data = payload.model_dump(exclude_none=True)
-    is_valid, err_msg, user_identifier = admin_auth_manager.verify_telegram_auth(auth_data)
-    if not is_valid:
-        raise HTTPException(
-            status_code=401,
-            detail=f"Telegram-Signatur ungültig: {err_msg or 'Verifikation fehlgeschlagen'}",
-        )
-
-    # Jede freigeschaltete Rolle darf sich per Telegram-Widget anmelden.
-    access_info = check_telegram_user_access(
-        telegram_id=payload.id,
-        username=payload.username,
-        first_name=payload.first_name,
-    )
-
-    if not access_info.get("allowed"):
-        uname = f"@{payload.username}" if payload.username else f"ID {payload.id}"
-        raise HTTPException(
-            status_code=403,
-            detail=f"Erfolgreich via Telegram verifiziert ({uname}), aber dein Account besitzt keine Freigabe für TokTracker.",
-        )
-
-    role = normalize_role(access_info.get("role"))
-    admin_label = f"@{payload.username}" if payload.username else str(payload.id)
-    resp = JSONResponse(
-        content={
-            "ok": True,
-            "admin": admin_label,
-            "role": role,
-            "redirect": _resolve_post_login_redirect(next_url, role),
-        }
-    )
-    _set_admin_session_cookie(
-        resp,
-        admin_label=admin_label,
-        request=request,
-        role=role,
-        is_allowed=True,
-        telegram_id=int(payload.id),
-    )
-    return resp
-
-
-@app.get(
-    "/api/auth/telegram/widget-callback",
-    include_in_schema=False,
-    dependencies=[Depends(_rate_limited("auth_telegram_widget", 20, AUTH_LIMIT_WINDOW))],
-)
-def api_auth_telegram_widget_callback(request: Request):
-    init_db()
-    auth_data = dict(request.query_params)
-    # ``next`` ist kein Telegram-Auth-Feld und darf die Signaturprüfung nicht verfälschen.
-    next_value = auth_data.pop("next", None)
-    is_valid, err_msg, user_identifier = admin_auth_manager.verify_telegram_auth(auth_data)
-    if not is_valid:
-        return RedirectResponse(
-            url=_login_url(error=err_msg or "Ungültige Telegram-Signatur", next_url=next_value),
-            status_code=302,
-        )
-
-    try:
-        tg_id = int(auth_data.get("id", 0))
-    except (ValueError, TypeError):
-        return RedirectResponse(url=_login_url(error="Ungueltige_ID", next_url=next_value), status_code=302)
-
-    access_info = check_telegram_user_access(
-        telegram_id=tg_id,
-        username=auth_data.get("username"),
-        first_name=auth_data.get("first_name"),
-    )
-
-    if not access_info.get("allowed"):
-        uname = f"@{auth_data.get('username')}" if auth_data.get("username") else str(tg_id)
-        msg = f"Account {uname} besitzt keine Freigabe fuer TokTracker."
-        return RedirectResponse(url=_login_url(error=msg, next_url=next_value), status_code=302)
-
-    role = normalize_role(access_info.get("role"))
-    admin_label = f"@{auth_data.get('username')}" if auth_data.get("username") else str(tg_id)
-    resp = RedirectResponse(url=_resolve_post_login_redirect(next_value, role), status_code=302)
-    _set_admin_session_cookie(
-        resp,
-        admin_label=admin_label,
-        request=request,
-        role=role,
-        is_allowed=True,
-        telegram_id=tg_id,
-    )
-    return resp
-
-
 def _record_web_login_audit(
     request: Request,
     username: str,
@@ -1852,10 +1592,6 @@ def api_public_streamer_detail(identifier: str, period: str = Query("24h")):
     }
     return apply_public_privacy(payload, show_donors)
 
-
-# =====================================================================
-# TELEGRAM MINI-APP API (MOBILE-FIRST)
-# =====================================================================
 
 def consolidate_live_battles(
     raw_workers: List[Dict[str, Any]],
@@ -2187,362 +1923,6 @@ def api_public_analytics(
     return apply_public_privacy(data, bool(get_settings().get("public_show_donors")))
 
 
-@app.get(
-    "/api/miniapp/data",
-    tags=["Telegram Mini-App"],
-    summary="Kompakter Daten-Feed für die Telegram Mini-App (Live-Matches, Einnahmen, Streamer)",
-)
-def api_miniapp_data(period: str = Query("24h", description="today | 24h | 7d | 30d | all")):
-    init_db()
-    monitor_manager.autostart_from_db()
-
-    # 1. Dashboard-Übersicht & Einnahmen
-    overview = get_dashboard_overview(period=period)
-    totals = overview.get("totals", {})
-    totals["total_eur_net"] = totals.get("eur_net", 0.0)
-    totals["total_usd_net"] = totals.get("usd_net", 0.0)
-    cfg = overview.get("settings", {})
-
-    # 2. Streamer-Liste
-    streamers = []
-    streamer_map = {}
-    for s in overview.get("streamers", []):
-        uname = s["username"]
-        is_live = bool(s.get("is_live"))
-        is_tracking = monitor_manager.is_tracking(uname)
-        s_data = {
-            "id": s["id"],
-            "username": uname,
-            "display_name": s.get("display_name") or uname,
-            "avatar_url": s.get("avatar_url") or "",
-            "is_live": is_live,
-            "is_tracking": is_tracking,
-            "current_viewers": s.get("current_viewers") or 0,
-            "follower_count": s.get("follower_count") or 0,
-            "total_coins": s.get("total_coins") or 0,
-            "eur_net": s.get("eur_net") or 0.0,
-            "usd_net": s.get("usd_net") or 0.0,
-            "eur_gross": s.get("eur_gross") or 0.0,
-            "gift_events_count": s.get("gift_events_count") or 0,
-            "total_gifts_sent": s.get("total_gifts_sent") or 0,
-            "last_seen_at": s.get("last_seen_at"),
-        }
-        streamers.append(s_data)
-        streamer_map[s["id"]] = s_data
-        streamer_map[uname.lower()] = s_data
-
-    # Streamer sortieren: Erst LIVE, dann nach höchstem Umsatz
-    streamers.sort(key=lambda x: (not x["is_live"], -x["eur_net"], -x["total_coins"]))
-
-    # 3. Live aktive Battles aus den aktiven Workern (konsolidiert)
-    diag = monitor_manager.get_all_diagnostics()
-    live_battles = consolidate_live_battles(diag.get("workers", []), streamer_map)
-
-    # 4. Kürzliche Battles
-    battles_resp = get_battles_list(period=period, limit=25)
-    recent_battles = battles_resp.get("battles", [])
-
-    # 5. Battle Stats
-    battle_stats = get_battle_stats(period=period)
-
-    # 6. Telegram Bot Info
-    tg_diag = telegram_bot_service.get_diagnostics()
-
-    payload = {
-        "period": period,
-        "totals": totals,
-        "live_battles": live_battles,
-        "recent_battles": recent_battles,
-        "streamers": streamers,
-        "recent_gifts": overview.get("recent_gifts", [])[:15],
-        "battle_stats": battle_stats,
-        "rates": {
-            "usd_per_diamond": cfg.get("usd_per_diamond", 0.005),
-            "gross_usd_per_coin": cfg.get("gross_usd_per_coin", 0.0106),
-            "usd_to_eur_rate": cfg.get("usd_to_eur_rate", 0.92),
-        },
-        "bot": {
-            "username": tg_diag.get("bot_username") or "",
-            "state": tg_diag.get("state") or "offline",
-        },
-    }
-    return apply_public_privacy(payload, bool(get_settings().get("public_show_donors")))
-
-
-@app.get(
-    "/api/miniapp/battles/{battle_id}",
-    tags=["Telegram Mini-App"],
-    summary="Detail-Informationen zu einem einzelnen Battle für die Mini-App",
-)
-async def api_miniapp_battle_detail(battle_id: int):
-    init_db()
-    battle = await asyncio.to_thread(get_battle_details, battle_id, include_raw=False, include_gifts=False)
-    if not battle:
-        raise HTTPException(status_code=404, detail="Battle nicht gefunden")
-    return battle
-
-
-@app.post(
-    "/api/miniapp/auth",
-    tags=["Telegram Mini-App"],
-    summary="Authentifiziert den Telegram-Nutzer anhand von WebApp initData (HMAC-SHA256)",
-    dependencies=[Depends(_rate_limited("miniapp_auth", 20, AUTH_LIMIT_WINDOW))],
-)
-def api_miniapp_auth(request: Request, payload: MiniAppAuthRequest, response: Response):
-    init_db()
-    validated = admin_auth_manager.validate_webapp_init_data(payload.init_data)
-    if not validated:
-        raise HTTPException(status_code=400, detail="Ungültige Telegram WebApp-Signatur")
-
-    user = validated.get("user") or {}
-    tg_id = user.get("id")
-    username = user.get("username")
-    first_name = user.get("first_name", "")
-
-    # DB-Prüfung auf Whitelist-Status und Admin-Rolle
-    if tg_id:
-        access_check = check_telegram_user_access(
-            telegram_id=int(tg_id),
-            username=username,
-            first_name=first_name,
-            chat_id=int(tg_id),
-        )
-    else:
-        access_check = {"allowed": False, "is_admin": False, "role": ROLE_VIEWER}
-
-    allowed = bool(access_check.get("allowed", False))
-    is_admin = bool(access_check.get("is_admin", False))
-    is_whitelisted = bool(access_check.get("is_whitelisted", False))
-    role = normalize_role(access_check.get("role"))
-    if not is_admin and admin_auth_manager.is_admin_user(telegram_id=tg_id, username=username):
-        is_admin = True
-        is_whitelisted = True
-        role = ROLE_ADMIN
-
-    token = None
-    user_label = f"tg_{tg_id}" if tg_id else f"tg_{username or 'user'}"
-    if allowed:
-        token = admin_auth_manager.create_session_token(
-            admin_label=user_label,
-            role=role,
-            is_allowed=True,
-            telegram_id=int(tg_id) if tg_id else None,
-        )
-        # Auch Viewer und Whitelist-Nutzer erhalten ein Cookie, damit serverseitig
-        # geschützte Seiten per Browser-Navigation funktionieren.
-        _set_admin_session_cookie(
-            response,
-            admin_label=user_label,
-            request=request,
-            token=token,
-            role=role,
-            is_allowed=True,
-            telegram_id=int(tg_id) if tg_id else None,
-        )
-
-    try:
-        record_bot_session(
-            session_type="miniapp",
-            telegram_id=tg_id,
-            username=username or "",
-            first_name=first_name or "",
-            status=role,
-            details_json=json.dumps(
-                {
-                    "is_admin": is_admin,
-                    "is_whitelisted": is_whitelisted,
-                    "role": role,
-                }
-            ),
-        )
-    except Exception:
-        pass
-
-    return {
-        "ok": True,
-        "authenticated": allowed,
-        "is_admin": is_admin,
-        "is_whitelisted": is_whitelisted,
-        "role": role,
-        "permissions": sorted(session_permissions({"role": role, "is_allowed": True})) if allowed else [],
-        "user": {
-            "id": tg_id,
-            "username": username,
-            "first_name": first_name,
-        },
-        "token": token,
-        "admin_label": user_label if allowed else None,
-    }
-
-
-@app.get(
-    "/api/miniapp/auth/status",
-    tags=["Telegram Mini-App"],
-    summary="Prüft den aktuellen Authentifizierungsstatus der Mini-App Session",
-)
-async def api_miniapp_auth_status(
-    toktracker_admin_session: Optional[str] = Cookie(default=None),
-    x_admin_session: Optional[str] = Header(default=None, alias="X-Admin-Session"),
-    authorization: Optional[str] = Header(default=None, alias="Authorization"),
-):
-    token = extract_session_token(toktracker_admin_session, x_admin_session, authorization)
-    return _identity_from_session(await asyncio.to_thread(verify_session_token, token))
-
-
-@app.get(
-    "/api/miniapp/radar",
-    tags=["Telegram Mini-App", "Spenderradar & Chatlog"],
-    summary="Liefert aggregierte Daten für das Mini-App Spender-Radar (Whales, Sharks, Dolphins & Cross-Streamer)",
-)
-async def api_miniapp_radar(
-    period: str = Query("24h", description="today | 24h | 7d | 30d | all"),
-    min_tier: Optional[str] = Query(None, description="whale | shark | dolphin"),
-    cross_only: bool = Query(False, description="Nur Cross-Streamer Spender"),
-    vip_only: bool = Query(False, description="Nur VIP-Watchlist Spender"),
-    streamer_id: Optional[int] = Query(None, description="Filter nach Streamer-ID"),
-    search: Optional[str] = Query(None, description="Suchbegriff für Spender"),
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    toktracker_admin_session: Optional[str] = Cookie(default=None),
-    x_admin_session: Optional[str] = Header(default=None, alias="X-Admin-Session"),
-    authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-    api_key: Optional[str] = Query(default=None, description="Optionaler API-Key per Query-Parameter"),
-):
-    init_db()
-    try:
-        payload = resolve_access_payload(
-            toktracker_admin_session,
-            x_admin_session,
-            authorization,
-            x_api_key,
-            api_key,
-        )
-    except HTTPException:
-        payload = None
-
-    is_authorized = bool(payload and has_permission(payload, PERM_RADAR_VIEW))
-    is_admin = bool(payload and normalize_role(payload.get("role")) == ROLE_ADMIN)
-
-    if not is_authorized:
-        return {
-            "ok": False,
-            "authorized": False,
-            "error": "unauthorized",
-            "message": "Dieser Bereich ist exklusiv für freigeschaltete Telegram-Nutzer verfügbar.",
-            "kpis": {},
-            "donors": [],
-            "streamers": [],
-        }
-
-    radar_data = await asyncio.to_thread(
-        get_donor_radar_data,
-        period=period,
-        min_tier=min_tier,
-        streamer_id=streamer_id,
-        cross_streamer_only=cross_only,
-        vip_only=vip_only,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
-
-    return {
-        "ok": True,
-        "authorized": True,
-        "is_admin": is_admin,
-        "period": period,
-        "kpis": radar_data.get("kpis", {}),
-        "donors": radar_data.get("donors", []),
-        "streamers": radar_data.get("streamers", []),
-        "total_donors": len(radar_data.get("donors", [])),
-    }
-
-
-@app.post(
-    "/api/miniapp/auth/request_otp",
-    tags=["Telegram Mini-App"],
-    summary="Fordert einen 6-stelligen Login-Code an (Fallback für Webbrowser)",
-    dependencies=[Depends(_rate_limited("miniapp_request_otp", 5, AUTH_LIMIT_WINDOW))],
-)
-async def api_miniapp_auth_request_otp(request: Request):
-    init_db()
-    client_host = _extract_client_ip(request)
-    res = await telegram_bot_service.send_admin_login_challenge(
-        identifier_hint=None,
-        client_info=f"Mini-App Web ({client_host})",
-    )
-    if not res.get("ok"):
-        raise HTTPException(
-            status_code=503,
-            detail=res.get("error") or "Der Login-Code konnte nicht zugestellt werden.",
-        )
-    return res
-
-
-@app.post(
-    "/api/miniapp/auth/verify_otp",
-    tags=["Telegram Mini-App"],
-    summary="Verifiziert den 6-stelligen OTP-Code mit Challenge- und Browser-Token",
-    dependencies=[Depends(_rate_limited("miniapp_verify_otp", 10, AUTH_LIMIT_WINDOW))],
-)
-async def api_miniapp_auth_verify_otp(request: Request, payload: MiniAppVerifyCodeRequest, response: Response):
-    admin_label = await asyncio.to_thread(
-        admin_auth_manager.verify_code,
-        code=payload.code,
-        challenge_id=payload.challenge_id,
-        client_token=payload.client_token,
-    )
-    if not admin_label:
-        raise HTTPException(
-            status_code=401,
-            detail="Ungültiger oder abgelaufener Einmal-Code.",
-        )
-    await reset_rate_limit("miniapp_verify_otp", _extract_client_ip(request))
-    token = admin_auth_manager.create_session_token(admin_label=admin_label, role=ROLE_ADMIN)
-    _set_admin_session_cookie(
-        response,
-        admin_label=admin_label,
-        request=request,
-        token=token,
-        role=ROLE_ADMIN,
-    )
-    return {
-        "ok": True,
-        "authenticated": True,
-        "is_admin": True,
-        "is_whitelisted": True,
-        "role": ROLE_ADMIN,
-        "permissions": sorted(ALL_PERMISSIONS),
-        "admin_label": admin_label,
-        "token": token,
-    }
-
-
-@app.post(
-    "/api/miniapp/auth/logout",
-    tags=["Telegram Mini-App"],
-    summary="Beendet die Admin-Session in der Mini-App",
-)
-async def api_miniapp_auth_logout(response: Response):
-    response.delete_cookie(key=AdminAuthManager.COOKIE_NAME, path="/")
-    return {"ok": True, "message": "Erfolgreich abgemeldet"}
-
-
-@app.get(
-    "/api/miniapp/analytics",
-    tags=["Telegram Mini-App"],
-    summary="Öffentliche Analytics- und Chart-Daten für die Mini-App",
-)
-def api_miniapp_analytics(
-    period: str = Query("24h", description="all | today | 24h | 7d | 30d"),
-    streamer_id: Optional[int] = Query(None, description="Optionaler Einzelfilter nach Streamer"),
-):
-    init_db()
-    data = get_analytics_data(streamer_id=streamer_id, period=period)
-    return apply_public_privacy(data, bool(get_settings().get("public_show_donors")))
-
-
 # =====================================================================
 # 2. TELEGRAM-BOT SPEZIAL-ENDPOINTS (v1) – GESCHÜTZT DURCH ADMIN-AUTH ODER API-KEY
 # =====================================================================
@@ -2712,7 +2092,6 @@ def api_site_analytics(
             "last_error": diag.get("last_error") if diag else (s.get("last_error") or ""),
         })
     data["tiktok_workers"] = workers_list
-    data["recent_challenges"] = admin_auth_manager.get_recent_challenges(limit=25)
     data["telegram_diagnostics"] = telegram_bot_service.get_diagnostics()
     return data
 

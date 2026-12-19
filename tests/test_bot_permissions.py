@@ -19,7 +19,6 @@ from shared import permissions as permissions_module
 from shared.permissions import (
     BOT_COMMAND_ALIASES,
     BOT_COMMAND_PERMISSIONS,
-    PERM_BOT_ADMIN_LOGIN,
     PERM_BOT_ANALYTICS_VIEW,
     PERM_BOT_COLLAGE_RENDER,
     PERM_BOT_CRM_EDIT,
@@ -203,6 +202,7 @@ class TestBotRoleMatrix(unittest.TestCase):
         self.assertNotIn("users", commands)
         self.assertNotIn("mode", commands)
         self.assertNotIn("login", commands)
+        self.assertNotIn("miniapp", commands)
 
     def test_admin_gets_every_bot_command(self):
         commands = set(bot_commands_for(ROLE_ADMIN))
@@ -219,8 +219,36 @@ class TestBotRoleMatrix(unittest.TestCase):
         self.assertIn(PERM_BOT_ANALYTICS_VIEW, permissions_for(ROLE_MODERATOR))
         self.assertNotIn(PERM_BOT_USERS_MANAGE, permissions_for(ROLE_MODERATOR))
         self.assertNotIn(PERM_BOT_SETTINGS_MANAGE, permissions_for(ROLE_MODERATOR))
-        self.assertIn(PERM_BOT_ADMIN_LOGIN, permissions_for(ROLE_ADMIN))
-        self.assertNotIn(PERM_BOT_ADMIN_LOGIN, permissions_for(ROLE_MODERATOR))
+        self.assertIn(PERM_BOT_USERS_MANAGE, permissions_for(ROLE_ADMIN))
+
+    def test_removed_miniapp_and_login_commands_are_unregistered(self):
+        # Ersatzprüfung für die entfernten Kommandos: Weder Handler-Registrierung
+        # noch zentrale Matrix dürfen /app, /miniapp oder /login noch kennen.
+        handlers = _registered_handlers()
+        for command in ("app", "miniapp", "login"):
+            with self.subTest(command=command):
+                self.assertNotIn(command, handlers)
+                self.assertFalse(is_known_bot_command(command))
+                self.assertIsNone(normalize_bot_command(command))
+                self.assertNotIn(command, BOT_COMMAND_PERMISSIONS)
+                self.assertNotIn(command, BOT_COMMAND_ALIASES)
+
+    def test_removed_miniapp_and_login_symbols_are_gone_from_source(self):
+        source = TELEGRAM_SOURCE.read_text(encoding="utf-8")
+        for symbol in (
+            "WebAppInfo",
+            "web_app=",
+            "_cmd_miniapp",
+            "_cmd_admin_login",
+            "_on_login_callback",
+            "send_admin_login_challenge",
+            "admin_login_approve",
+            "admin_login_reject",
+            "PERM_BOT_ADMIN_LOGIN",
+            "miniapp_enabled",
+        ):
+            with self.subTest(symbol=symbol):
+                self.assertNotIn(symbol, source)
 
     def test_registry_contains_stream_alert_command(self):
         # /alert gehört zum Stream-Alert-Feature und ist bereits vorgesehen.

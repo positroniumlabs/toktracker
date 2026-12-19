@@ -2,7 +2,6 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
-from shared.auth_store import admin_auth_manager
 from shared.bus import get_bus
 from shared.config import config
 from shared.contracts import KEY_DIAG_BOT, RPC_BOT_QUEUE
@@ -54,62 +53,6 @@ class BotClient:
             "last_report_sent_at": None,
             "last_error": "",
             "logs": [],
-        }
-
-    async def send_admin_login_challenge(
-        self,
-        identifier_hint: Optional[str] = None,
-        client_info: str = "Web-Browser",
-    ) -> Dict[str, Any]:
-        if self._local_bot is not None and config.service_role in ("all", "bot"):
-            return await self._local_bot.send_admin_login_challenge(identifier_hint, client_info)
-
-        if not config.has_redis:
-            return {
-                "ok": False,
-                "error": "Der Login-Code konnte nicht zugestellt werden, weil kein Bot-Bus konfiguriert ist.",
-                "delivered_count": 0,
-                "bot_running": False,
-            }
-
-        # Der Bot erzeugt die Challenge in seinem eigenen Prozess. So landet
-        # das Klartext-OTP weder in der RPC-Queue noch in der API-Antwort.
-        try:
-            res = await self.bus.rpc_call(
-                RPC_BOT_QUEUE,
-                {
-                    "action": "send_login_challenge",
-                    "identifier_hint": identifier_hint,
-                    "client_info": client_info,
-                },
-                timeout=3.5,
-            )
-        except Exception as exc:
-            logger.warning("Admin-Login-RPC nicht verfügbar: %s", exc)
-            res = {"ok": False, "error": "Bot-Bus nicht verfügbar"}
-        if not isinstance(res, dict):
-            res = {"ok": False, "error": "Ungültige Bot-Antwort"}
-
-        cid = str(res.get("challenge_id") or "")
-        client_token = str(res.get("client_token") or "")
-        try:
-            delivered = int(res.get("delivered_count") or 0)
-        except (TypeError, ValueError):
-            delivered = 0
-        if res.get("ok") and delivered > 0 and cid and client_token:
-            res.pop("code", None)
-            res["challenge_id"] = cid
-            res["client_token"] = client_token
-            return res
-
-        logger.warning("Admin-Login-Challenge nicht zustellbar: %s", res.get("error") or "keine Zustellung")
-        if cid:
-            admin_auth_manager.reject_challenge(cid, "system")
-        return {
-            "ok": False,
-            "error": "Der Login-Code konnte nicht an einen Administrator zugestellt werden. Bitte später erneut versuchen.",
-            "delivered_count": 0,
-            "bot_running": False,
         }
 
     async def send_account_setup_message(

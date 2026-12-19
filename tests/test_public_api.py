@@ -136,15 +136,13 @@ class TestBattlePayloadHygiene(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(details["gifts"]), 1)
         self.assertEqual(details["gifts"][0]["sender_username"], DONOR)
 
-    async def test_miniapp_battle_endpoint_is_sanitized(self):
+    async def test_miniapp_battle_endpoint_is_removed(self):
+        # Der Mini-App-Endpunkt ist mit der Mini-App entfernt: Er darf keine
+        # Battle-Daten mehr ausliefern (404 statt eines sanitized Payloads).
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            with patch.object(config, "miniapp_enabled", True):
-                res = await client.get(f"/api/miniapp/battles/{self.battle_id}")
-        self.assertEqual(res.status_code, 200)
-        payload = res.json()
-        self.assertNotIn("raw_data_json", payload)
-        self.assertEqual(payload["gifts"], [])
+            res = await client.get(f"/api/miniapp/battles/{self.battle_id}")
+        self.assertEqual(res.status_code, 404)
 
     async def test_public_battle_list_has_no_raw_payload(self):
         transport = httpx.ASGITransport(app=app)

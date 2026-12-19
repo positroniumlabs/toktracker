@@ -84,7 +84,11 @@ class TestBasePathDeployment(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertIn('var LOGIN_NEXT = "/chat-intelligence"', res.text)
-        self.assertIn('data-onauth="onTelegramAuth(user)"', res.text)
+        # Telegram-Web-Logins (OAuth-Widget/OTP) sind entfernt: keine
+        # Widget-Markup-Reste mehr auf der Login-Seite.
+        self.assertNotIn("data-telegram-login", res.text)
+        self.assertNotIn("data-onauth", res.text)
+        self.assertNotIn("telegram-widget.js", res.text)
         self.assertNotIn("data-auth-url", res.text)
 
     async def test_authenticated_login_redirects_to_next_with_prefix(self):
@@ -151,15 +155,22 @@ class TestBasePathDeployment(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<base href="/"', res.text)
         self.assertNotIn('<base href="/evil/"', res.text)
 
-    async def test_miniapp_api_404_applies_under_prefix(self):
-        # Der MiniApp-404-Guard greift nach dem Entfernen des Präfix.
-        path = "/track/api/miniapp/auth/status"
-        with patch.object(config, "miniapp_enabled", False):
-            res = await self.client.get(path, headers=self.prefixed(path))
-            self.assertEqual(res.status_code, 404)
-        with patch.object(config, "miniapp_enabled", True):
-            res = await self.client.get(path, headers=self.prefixed(path))
-            self.assertNotEqual(res.status_code, 404)
+    async def test_retired_miniapp_paths_404_under_prefix(self):
+        # Entfernte Mini-App-/Telegram-Login-Pfade liefern 404 – auch unter
+        # einem URL-Prefix und unabhängig von einer Session.
+        for path in (
+            "/track/miniapp",
+            "/track/webapp",
+            "/track/app",
+            "/track/api/miniapp/auth/status",
+            "/track/api/miniapp/data",
+            "/track/api/auth/telegram/poll",
+            "/track/api/auth/telegram/verify",
+        ):
+            with self.subTest(path=path):
+                res = await self.client.get(path, headers=self.prefixed(path), follow_redirects=False)
+                self.assertEqual(res.status_code, 404)
+                self.assertNotIn("location", {k.lower() for k in res.headers})
 
 
 if __name__ == "__main__":

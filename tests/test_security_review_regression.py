@@ -1,29 +1,26 @@
 """
 Regressionstests für die Security-Review-Fixes im Working Tree.
 
-Abgedeckte Verträge (jeweils gegen den tatsächlichen Working Tree):
-1. ``verify_telegram_auth``/``validate_webapp_init_data`` akzeptieren eine gültige
-   Signatur genau EINMAL (Replay-Schutz über ``_consume_auth_replay``); Bus-Fehler
-   beim Replay-Zähler wirken fail-closed (Nachweis wird abgelehnt, nicht akzeptiert).
-2. ``/api/auth/telegram/poll`` erwartet ``client_token`` ausschließlich im Header
-   ``X-Auth-Client-Token``; das Query-Secret ist entfernt (422 ohne Header).
-3. Numerische ``get_telegram_user_by_identifier``/``upsert``-Auflösung nutzt nur
+Abgedeckte Verträge (jeweils gegen den tatsächlichen Working Tree; Stand nach
+Entfernung der Telegram-Web-Logins und der Mini-App):
+1. Numerische ``get_telegram_user_by_identifier``/``upsert``-Auflösung nutzt nur
    ``telegram_id``: kein ``OR id``-Match auf DB-Record-IDs und kein Username-Fallback
    bei numerischer ID.
-4. ``enrich_session_permissions`` lädt bei Sessions OHNE ``telegram_id`` keine
-   Overrides über ``sub`` (delegierte OTP-Sessions erben keine fremden Rechte).
-5. Permissions-PUT (`/api/telegram/users/{id}/permissions`) erzwingt die
+2. ``enrich_session_permissions`` lädt bei Sessions OHNE ``telegram_id`` keine
+   Overrides über ``sub`` (delegierte Sessions erben keine fremden Rechte).
+3. Permissions-PUT (`/api/telegram/users/{id}/permissions`) erzwingt die
    Rollenhierarchie über ``_assert_can_manage_target``.
-6. Epoch-Speicher ist MariaDB-authoritativ (kein Redis-Cache mehr): ``get_*``
+4. Epoch-Speicher ist MariaDB-authoritativ (kein Redis-Cache mehr): ``get_*``
    liest immer die Settings-Tabelle, ``_bump_epoch`` erhöht atomar per
    ``INSERT ... ON DUPLICATE KEY UPDATE``. Parallele Bumps verlieren kein
    Update, sequenzielle Bumps sind strikt monoton, und gültige/ungültige
    Tokens folgen dem DB-Epoch-Stand.
-7. ``BotClient`` wandelt RPC-Exceptions in ``ok=False`` um; RPC-Payload und
-   Erfolgs-Antwort enthalten kein Klartext-``code``.
-8. Statische Frontend-Regressionen: ``miniapp.js`` ``initAuth`` prüft
-   ``auth/status`` VOR ``api/miniapp/auth`` und escaped ``data-ident``;
-   ``site_analytics.js`` rendert ``attempts`` 0 als String ``"0"``.
+5. ``BotClient`` wandelt RPC-Exceptions in ``ok=False`` um (nachgewiesen am
+   verbleibenden Account-Setup-RPC); RPC-Payload enthält keine Secrets.
+
+Entfernt mit den Telegram-Web-Logins/Mini-App (nicht mehr Teil dieses Vertrags):
+Widget-/WebApp-initData-Replay-Tests, Poll-Endpunkt-Header-Tests und die
+statischen Frontend-Regressionen für ``miniapp.js``/Challenge-Rendering.
 
 Test-Hygiene: Epoch-Tests stellen ausschließlich die DB-Zeile in der
 Settings-Tabelle wieder her – es gibt keinen Bus-Cache mehr, der invalidiert
@@ -35,15 +32,9 @@ try:  # Testumgebung (isolierte DB/Secrets) vor App-Imports setzen
 except ImportError:  # pragma: no cover
     import _bootstrap  # noqa: F401
 
-import hashlib
-import hmac
 import itertools
-import json
-import os
 import threading
-import time
 import unittest
-import urllib.parse
 import uuid
 from unittest.mock import patch
 
@@ -78,14 +69,6 @@ from shared.session_revocation import (
     get_user_session_epoch,
 )
 
-ROOT = os.environ.get("TOKTRACKER_PROJECT_ROOT") or os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..")
-)
-STATIC = os.path.join(ROOT, "static")
-
-# Formatgültiger, aber frei erfundener Bot-Token (nur für HMAC-Testsignaturen).
-_WIDGET_BOT_TOKEN = "110201543:AAHdqTcvCH1vGWJxfSeumSKm0iK7FN0qryuT"
-
 _IP_COUNTER = itertools.count(1)
 
 
@@ -105,44 +88,6 @@ def _unique_telegram_id() -> int:
 
 def _unique_username(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
-
-
-def _widget_auth_data(telegram_id: int, username: str, auth_date: int | None = None) -> dict:
-    """Baut ein korrekt signiertes Telegram-Login-Widget-Payload."""
-    auth_date = auth_date or int(time.time())
-    data = {
-        "id": telegram_id,
-        "first_name": "Security",
-        "last_name": "Review",
-        "username": username,
-        "photo_url": "https://t.me/i/userpic/320/security_review.jpg",
-        "auth_date": auth_date,
-    }
-    data_check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
-    secret_key = hashlib.sha256(_WIDGET_BOT_TOKEN.encode("utf-8")).digest()
-    data["hash"] = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-    return data
-
-
-def _webapp_init_data(user: dict, auth_date: int) -> str:
-    """Baut einen korrekt signierten Telegram-WebApp-initData-String."""
-    params = {
-        "auth_date": str(auth_date),
-        "query_id": "AAHdqTcvCH1vGWJxfSeumSKm0iK7FN0qryuT",
-        "user": json.dumps(user, separators=(",", ":")),
-    }
-    data_check_string = "\n".join(f"{key}={value}" for key, value in sorted(params.items()))
-    secret_key = hmac.new(
-        b"WebAppData", _WIDGET_BOT_TOKEN.encode("utf-8"), hashlib.sha256
-    ).digest()
-    params["hash"] = hmac.new(
-        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-    return "&".join(
-        f"{key}={urllib.parse.quote(str(value), safe='')}" for key, value in params.items()
-    )
 
 
 def _read_db_epoch(key: str) -> int:
@@ -167,169 +112,6 @@ def _write_db_epoch(key: str, value: int) -> None:
 
 def _user_epoch_key(telegram_id: int) -> str:
     return f"{USER_SESSION_EPOCH_PREFIX}{int(telegram_id)}"
-
-
-class TestWidgetAuthReplay(unittest.TestCase):
-    """Fix 1a: Gültige Widget-Signatur genau einmal; Bus-Fehler fail-closed."""
-
-    def setUp(self):
-        self._token_patch = patch.object(config, "telegram_bot_token", _WIDGET_BOT_TOKEN)
-        self._token_patch.start()
-        self.addCleanup(self._token_patch.stop)
-
-    def test_valid_signature_accepted_exactly_once(self):
-        telegram_id = _unique_telegram_id()
-        username = _unique_username("sr_widget")
-        data = _widget_auth_data(telegram_id, username)
-
-        ok, error, identifier = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertTrue(ok, error)
-        self.assertIsNone(error)
-        self.assertEqual(identifier, f"@{username}")
-
-        # Replay desselben Nachweises wird abgelehnt.
-        ok2, error2, _ = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertFalse(ok2)
-        self.assertIn("bereits verwendet", error2 or "")
-
-    def test_auth_date_older_than_ten_minutes_is_rejected(self):
-        data = _widget_auth_data(
-            _unique_telegram_id(),
-            _unique_username("sr_expired"),
-            auth_date=int(time.time()) - admin_auth_manager.TELEGRAM_AUTH_TTL_SECONDS - 1,
-        )
-        ok, error, _identifier = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertFalse(ok)
-        self.assertIn("abgelaufen", error or "")
-
-    def test_tampered_signature_does_not_consume_replay_budget(self):
-        # Eine ungültige Signatur darf den Replay-Zähler nicht verbrauchen:
-        # der echte Nachweis muss danach noch genau einmal akzeptiert werden.
-        data = _widget_auth_data(_unique_telegram_id(), _unique_username("sr_tamper"))
-        tampered = dict(data)
-        tampered["id"] = int(data["id"]) + 1  # invalidiert die Signatur
-
-        ok, error, _ = admin_auth_manager.verify_telegram_auth(tampered)
-        self.assertFalse(ok)
-        self.assertIn("Signatur", error or "")
-
-        ok2, error2, _ = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertTrue(ok2, error2)
-
-    def test_bus_failure_fails_closed(self):
-        data = _widget_auth_data(_unique_telegram_id(), _unique_username("sr_busdown"))
-
-        with patch.object(
-            admin_auth_manager.bus, "incr_kv_sync", side_effect=RuntimeError("bus down")
-        ):
-            ok, error, _ = admin_auth_manager.verify_telegram_auth(dict(data))
-            self.assertFalse(ok, "Replay-Schutz muss bei Bus-Ausfall fail-closed sein")
-            self.assertIn("bereits verwendet", error or "")
-
-        # Nach Bus-Erholung funktioniert derselbe Nachweis genau einmal …
-        ok2, error2, _ = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertTrue(ok2, error2)
-        # … und das Replay danach nicht mehr.
-        ok3, _, _ = admin_auth_manager.verify_telegram_auth(dict(data))
-        self.assertFalse(ok3)
-
-
-class TestWebAppInitDataReplay(unittest.TestCase):
-    """Fix 1b: WebApp-initData ist ein Einmal-Nachweis (gleicher Replay-Schutz)."""
-
-    def setUp(self):
-        self._token_patch = patch.object(config, "telegram_bot_token", _WIDGET_BOT_TOKEN)
-        self._token_patch.start()
-        self.addCleanup(self._token_patch.stop)
-
-    def test_init_data_accepted_exactly_once(self):
-        user = {"id": _unique_telegram_id(), "first_name": "SR", "username": _unique_username("sr_webapp")}
-        init_data = _webapp_init_data(user, int(time.time()))
-
-        first = admin_auth_manager.validate_webapp_init_data(init_data)
-        self.assertIsNotNone(first)
-        self.assertEqual(int(first["user"]["id"]), int(user["id"]))
-
-        self.assertIsNone(admin_auth_manager.validate_webapp_init_data(init_data))
-
-    def test_init_data_bus_failure_fails_closed(self):
-        user = {"id": _unique_telegram_id(), "first_name": "SR"}
-        init_data = _webapp_init_data(user, int(time.time()))
-
-        with patch.object(
-            admin_auth_manager.bus, "incr_kv_sync", side_effect=RuntimeError("bus down")
-        ):
-            self.assertIsNone(admin_auth_manager.validate_webapp_init_data(init_data))
-
-        # Nach Erholung genau einmal gültig.
-        self.assertIsNotNone(admin_auth_manager.validate_webapp_init_data(init_data))
-        self.assertIsNone(admin_auth_manager.validate_webapp_init_data(init_data))
-
-
-class TestPollEndpointClientTokenHeader(unittest.IsolatedAsyncioTestCase):
-    """Fix 2: client_token nur noch als Header X-Auth-Client-Token, nicht als Query-Secret."""
-
-    async def asyncSetUp(self):
-        self.transport = httpx.ASGITransport(app=app, client=(_next_client_ip(), 12345))
-        self.client = httpx.AsyncClient(transport=self.transport, base_url="http://testserver")
-
-    async def asyncTearDown(self):
-        await self.client.aclose()
-
-    def test_route_declares_client_token_as_header_only(self):
-        route = next(r for r in app.routes if getattr(r, "path", None) == "/api/auth/telegram/poll")
-        dependant = route.dependant
-        header_fields = {(f.name, f.alias) for f in dependant.header_params}
-        query_fields = {(f.name, f.alias) for f in dependant.query_params}
-        self.assertIn(("client_token", "X-Auth-Client-Token"), header_fields)
-        self.assertNotIn("client_token", {name for name, _ in query_fields})
-        self.assertNotIn("X-Auth-Client-Token", {alias for _, alias in query_fields})
-
-    async def test_query_secret_is_rejected(self):
-        challenge = admin_auth_manager.create_challenge(client_info="sr-poll-query")
-        cid, token = challenge["challenge_id"], challenge["client_token"]
-
-        # Alter Vertrag (Query-Secret) muss jetzt an der Header-Pflicht scheitern.
-        res = await self.client.get(
-            "/api/auth/telegram/poll",
-            params={"challenge_id": cid, "client_token": token},
-        )
-        self.assertEqual(res.status_code, 422, res.text)
-
-        # Die Challenge wurde durch den abgelehnten Request nicht mutiert.
-        poll = admin_auth_manager.poll_challenge(cid, token)
-        self.assertEqual(poll["status"], "pending")
-        self.assertEqual(poll["attempts"], 0)
-
-    async def test_header_token_is_accepted(self):
-        challenge = admin_auth_manager.create_challenge(client_info="sr-poll-header")
-        cid, token = challenge["challenge_id"], challenge["client_token"]
-
-        res = await self.client.get(
-            "/api/auth/telegram/poll",
-            params={"challenge_id": cid},
-            headers={"X-Auth-Client-Token": token},
-        )
-        self.assertEqual(res.status_code, 200, res.text)
-        body = res.json()
-        self.assertEqual(body["status"], "pending")
-        self.assertNotIn("client_token", body)
-        self.assertNotIn("code", body)
-
-    async def test_wrong_header_token_is_403_without_mutation(self):
-        challenge = admin_auth_manager.create_challenge(client_info="sr-poll-wrong")
-        cid, token = challenge["challenge_id"], challenge["client_token"]
-
-        res = await self.client.get(
-            "/api/auth/telegram/poll",
-            params={"challenge_id": cid},
-            headers={"X-Auth-Client-Token": "falsch-" + "x" * 24},
-        )
-        self.assertEqual(res.status_code, 403, res.text)
-
-        poll = admin_auth_manager.poll_challenge(cid, token)
-        self.assertEqual(poll["status"], "pending")
-        self.assertEqual(poll["attempts"], 0)
 
 
 class TestNumericIdentifierResolution(unittest.TestCase):
@@ -439,7 +221,7 @@ class TestEnrichSessionPermissions(unittest.TestCase):
     def test_sub_label_does_not_load_overrides(self):
         _telegram_id, username, _record_id = self._register_target()
 
-        # Delegierte OTP-Session: sub ist das Label des freigebenden Admins.
+        # Delegierte Session (z.B. ENV-Fallback): sub ist ein freies Label.
         # Früher lud enrich über sub die Overrides des gleichnamigen DB-Nutzers.
         payload = {"sub": f"@{username}", "role": ROLE_ADMIN, "is_allowed": True}
         result = enrich_session_permissions(dict(payload))
@@ -686,7 +468,12 @@ class TestEpochMariaDbAuthoritative(unittest.TestCase):
 
 
 class TestBotClientRpcHardening(unittest.IsolatedAsyncioTestCase):
-    """Fix 7: BotClient wandelt RPC-Fehler in ok=False um; kein code im Payload."""
+    """Fix 7: BotClient wandelt RPC-Fehler in ok=False um; keine Secrets im Payload.
+
+    Nachgewiesen am verbleibenden RPC-Pfad ``send_account_setup_message`` (die
+    Login-Challenge-RPC ``send_login_challenge`` ist mit den Telegram-Web-Logins
+    entfernt worden).
+    """
 
     def setUp(self):
         self._redis_patch = patch.object(config, "redis_url", "redis://sr-botclient-test")
@@ -701,13 +488,16 @@ class TestBotClientRpcHardening(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             self.client.bus, "rpc_call", side_effect=RuntimeError("rpc down")
         ):
-            res = await self.client.send_admin_login_challenge(identifier_hint="@admin")
+            res = await self.client.send_account_setup_message(
+                chat_id=123456,
+                username="sr_user",
+                setup_url="https://example.test/account/setup?token=abc",
+            )
 
         self.assertFalse(res["ok"])
-        self.assertEqual(int(res.get("delivered_count") or 0), 0)
-        self.assertNotIn("code", res)
+        self.assertIn("error", res)
 
-    async def test_rpc_payload_contains_no_code(self):
+    async def test_rpc_payload_contains_no_secrets(self):
         captured: dict = {}
 
         def fake_rpc(queue, payload, timeout=3.5):
@@ -716,100 +506,35 @@ class TestBotClientRpcHardening(unittest.IsolatedAsyncioTestCase):
             return {"ok": False, "error": "keine Zustellung"}
 
         with patch.object(self.client.bus, "rpc_call", side_effect=fake_rpc):
-            res = await self.client.send_admin_login_challenge(
-                identifier_hint="@admin", client_info="SR-Browser"
+            res = await self.client.send_account_setup_message(
+                chat_id=123456,
+                username="sr_user",
+                setup_url="https://example.test/account/setup?token=abc",
             )
 
         self.assertFalse(res["ok"])
         payload = captured["payload"]
-        self.assertEqual(payload["action"], "send_login_challenge")
+        self.assertEqual(payload["action"], "send_account_setup")
         self.assertEqual(
-            set(payload.keys()), {"action", "identifier_hint", "client_info"}
+            set(payload.keys()), {"action", "chat_id", "username", "setup_url"}
         )
-        self.assertNotIn("code", payload)
-        self.assertNotIn("challenge_id", payload)
-
-    async def test_success_response_strips_code(self):
-        def fake_rpc(queue, payload, timeout=3.5):
-            return {
-                "ok": True,
-                "delivered_count": 2,
-                "challenge_id": "ab12cd34ef56ab12",
-                "client_token": "tok-" + "x" * 40,
-                "code": "123456",  # dürfte niemals in der API-Antwort landen
-            }
-
-        with patch.object(self.client.bus, "rpc_call", side_effect=fake_rpc):
-            res = await self.client.send_admin_login_challenge(identifier_hint="@admin")
-
-        self.assertTrue(res["ok"], res)
-        self.assertNotIn("code", res)
-        self.assertEqual(res["challenge_id"], "ab12cd34ef56ab12")
-        self.assertTrue(res["client_token"].startswith("tok-"))
-
-    async def test_invalid_delivered_count_fails_closed(self):
-        def fake_rpc(queue, payload, timeout=3.5):
-            return {
-                "ok": True,
-                "delivered_count": "keine-zahl",
-                "challenge_id": "ab12cd34ef56ab12",
-                "client_token": "tok-" + "x" * 40,
-            }
-
-        with patch.object(self.client.bus, "rpc_call", side_effect=fake_rpc):
-            res = await self.client.send_admin_login_challenge(identifier_hint="@admin")
-
-        self.assertFalse(res["ok"])
-        self.assertNotIn("code", res)
+        # Keine Login-Secrets (Code/Challenge/Tokens) im RPC-Payload.
+        for forbidden in ("code", "otp", "challenge_id", "client_token", "password"):
+            self.assertNotIn(forbidden, payload)
 
     async def test_non_dict_rpc_response_fails_closed(self):
         def fake_rpc(queue, payload, timeout=3.5):
             return ["keine", "dict", "antwort"]
 
         with patch.object(self.client.bus, "rpc_call", side_effect=fake_rpc):
-            res = await self.client.send_admin_login_challenge(identifier_hint="@admin")
+            res = await self.client.send_account_setup_message(
+                chat_id=123456,
+                username="sr_user",
+                setup_url="https://example.test/account/setup?token=abc",
+            )
 
         self.assertFalse(res["ok"])
-        self.assertNotIn("code", res)
-
-
-class TestFrontendStaticRegression(unittest.TestCase):
-    """Fix 8: Statische Regressionen für miniapp.js und site_analytics.js."""
-
-    @staticmethod
-    def _read(name: str) -> str:
-        with open(os.path.join(STATIC, name), encoding="utf-8") as handle:
-            return handle.read()
-
-    def test_initauth_checks_status_before_initdata_auth(self):
-        source = self._read("miniapp.js")
-        start = source.index("async function initAuth()")
-        end = source.index("\n    function ", start)
-        body = source[start:end]
-
-        pos_status = body.index('fetch("api/miniapp/auth/status"')
-        pos_initdata_auth = body.index('fetch("api/miniapp/auth",')
-        pos_initdata_block = body.index("if (tg && tg.initData)")
-
-        # Vorhandene Session zuerst: status VOR dem Einmal-Nachweis initData.
-        self.assertLess(pos_status, pos_initdata_block)
-        self.assertLess(pos_status, pos_initdata_auth)
-
-    def test_data_ident_is_escaped(self):
-        source = self._read("miniapp.js")
-        self.assertIn(
-            'const ident = escapeHtml(String(u.telegram_id || u.username || ""));',
-            source,
-        )
-        # Select und Button nutzen ausschließlich die escaped Variable.
-        self.assertEqual(source.count('data-ident="${ident}"'), 2)
-        self.assertNotIn('data-ident="${u.', source)
-
-    def test_site_analytics_attempts_zero_renders_as_string(self):
-        source = self._read("site_analytics.js")
-        # 0 darf nicht durch `|| 0` zu einem leeren/falsey Render werden.
-        self.assertIn("escapeHtml(String(c.attempts ?? 0))", source)
-        self.assertNotIn("escapeHtml(c.attempts || 0)", source)
+        self.assertIn("error", res)
 
 
 if __name__ == "__main__":

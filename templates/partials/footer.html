@@ -3,7 +3,6 @@
         <div>{{ brand_name }} · {{ brand_tagline }} <span class="mono muted">v{{ app_version }}</span></div>
         <nav class="footer-links" aria-label="Footer">
             <a href="public">Public Panel</a>
-            {% if miniapp_enabled() %}<a href="miniapp" target="_blank" rel="noopener">Mini-App ↗</a>{% endif %}
             {% if is_admin|default(false) %}<a href="admin">Admin</a>{% endif %}
             {% if can_view_stats|default(false) or ('analytics.view' in permissions|default([])) %}<a href="stats">Statistiken</a>{% endif %}
             {% if role|default(none) or admin_sub|default(none) %}<a href="logout">Abmelden</a>{% endif %}

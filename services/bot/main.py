@@ -62,18 +62,11 @@ async def main():
     # Bot starten
     await telegram_bot_service.start()
 
-    # RPC Listener für Login-Challenges & Reports
+    # RPC Listener für Account-Setup & Reports
     async def _handle_rpc(payload: dict) -> dict:
         action = payload.get("action")
         logger.info("Bot RPC Request empfangen: %s", action)
-        if action == "send_login_challenge":
-            identifier_hint = payload.get("identifier_hint")
-            client_info = payload.get("client_info", "Web-Browser")
-            return await telegram_bot_service.send_admin_login_challenge(
-                identifier_hint=identifier_hint,
-                client_info=client_info,
-            )
-        elif action == "send_account_setup":
+        if action == "send_account_setup":
             try:
                 chat_id = int(payload.get("chat_id"))
             except (TypeError, ValueError):

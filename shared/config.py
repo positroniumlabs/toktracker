@@ -207,15 +207,14 @@ class AppConfig:
 
     # Telegram Bot Konfiguration & Zugriffskontrolle
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    # Expliziter Username fuer das Login-Widget. Echte Bot-Telemetrie darf
-    # weiterhin als Fallback dienen, aber niemals ein hartcodierter Platzhalter.
+    # Optionaler Bot-Username für öffentliche Links; Telemetrie darf als Fallback dienen.
     telegram_bot_username: str = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
     telegram_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     # Zugriffsmodus: "whitelist" oder "public"
     telegram_access_mode: str = os.getenv("TELEGRAM_ACCESS_MODE", "whitelist").strip().lower()
     # Kommagetrennte Telegram-IDs aus der .env; Usernamen sind nur noch Legacy-Metadaten.
     telegram_allowed_users_raw: str = os.getenv("TELEGRAM_ALLOWED_USERS", "").strip()
-    # Optionale externe WebApp / Mini-App URL für Telegram
+    # Öffentliche Web-Panel-URL für normale Telegram-URL-Buttons und Setup-Links.
     telegram_webapp_url: str = os.getenv("TELEGRAM_WEBAPP_URL", os.getenv("WEBAPP_URL", "")).strip()
     # Optionale öffentliche Basis-URL (inkl. ggf. APP_BASE_PATH) für externe Links (z.B. .m3u / Live-Redirect)
     app_public_url: str = os.getenv("APP_PUBLIC_URL", os.getenv("PUBLIC_BASE_URL", "")).strip()
@@ -238,16 +237,7 @@ class AppConfig:
     telegram_collage_max_tiles: int = int(
         os.getenv("TELEGRAM_COLLAGE_MAX_TILES", "9")
     )
-    # Mini-App ist eingefroren (Legacy). Bei 0 werden /miniapp, /app und /webapp
-    # auf das responsive Web-Panel umgeleitet und alle UI-/Bot-Einstiege ausgeblendet.
-    miniapp_enabled: bool = os.getenv("MINIAPP_ENABLED", "0").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-
-    # Wird in __post_init__ gesetzt: "env" | "derived" | "ephemeral"
+    # Wird in __post_init__ gesetzt: "env" | "ephemeral"
     session_secret_source: str = ""
 
     def __post_init__(self) -> None:
@@ -425,7 +415,7 @@ class AppConfig:
             "app_timezone": self.app_timezone,
             "has_redis": self.has_redis,
             # "db_engine" bleibt als stabiler Diagnose-Schlüssel erhalten
-            # (Mini-App/Health-Output lesen ihn), liefert aber immer "mariadb".
+            # Stabiler Diagnose-Schlüssel, liefert immer "mariadb".
             "db_engine": "mariadb",
             "db_target": f"{self.mysql_user}@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}",
             "has_tiktok_session": self.has_tiktok_session,
@@ -467,7 +457,6 @@ class AppConfig:
             "has_telegram_config": bool(self.telegram_bot_token),
             "telegram_access_mode": self.telegram_access_mode,
             "telegram_webapp_url": self.telegram_webapp_url,
-            "miniapp_enabled": self.miniapp_enabled,
         }
 
     def resolve_public_base_url(self) -> str:
@@ -485,7 +474,7 @@ class AppConfig:
                 prefix = (self.app_base_path or "").strip()
                 if not prefix and parsed.path:
                     path_clean = parsed.path.rstrip("/")
-                    for suffix in ("/public", "/panel", "/miniapp", "/app", "/webapp"):
+                    for suffix in ("/public", "/panel"):
                         if path_clean.endswith(suffix):
                             path_clean = path_clean[: -len(suffix)]
                             break

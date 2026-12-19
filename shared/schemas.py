@@ -266,16 +266,6 @@ class DailyBotReportResponse(BaseModel):
     telegram_html: str
 
 
-class MiniAppAuthRequest(BaseModel):
-    init_data: str = Field(..., description="Raw window.Telegram.WebApp.initData query string")
-
-
-class MiniAppVerifyCodeRequest(BaseModel):
-    code: str = Field(..., min_length=4, max_length=64, description="6-stelliger OTP-Code")
-    challenge_id: str = Field(..., min_length=8, max_length=64, description="Challenge ID aus der Login-Anfrage")
-    client_token: str = Field(..., min_length=16, max_length=128, description="Browsereigenes Token aus der Login-Anfrage")
-
-
 class DonorCRMUpdateRequest(BaseModel):
     is_vip: Optional[bool] = Field(None, description="VIP / Watchlist-Status")
     tags: Optional[List[str]] = Field(None, description="Liste von Tags / Labels")

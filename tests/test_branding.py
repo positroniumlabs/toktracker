@@ -1,8 +1,9 @@
 """Guards für das TT-INTELLIGENCE-Branding.
 
-Sichert ab, dass die sichtbare Marke zentral definiert ist, die Mini-App
-das Industrial-Design lädt und technische Bezeichner (Cookies, Storage-Keys)
-aus Kompatibilitätsgründen unverändert bleiben.
+Sichert ab, dass die sichtbare Marke zentral definiert ist und technische
+Bezeichner (Cookies, Storage-Keys) aus Kompatibilitätsgründen unverändert
+bleiben. Die Telegram Mini-App wurde vollständig entfernt; ihre ehemaligen
+Branding-Guards sind durch Entfernungs-Assertions ersetzt.
 """
 
 import os
@@ -40,23 +41,55 @@ class TestBrandingConstants(unittest.TestCase):
         self.assertEqual(LEGACY_STORAGE_PREFIX, "toktracker_")
 
 
-class TestMiniAppBranding(unittest.TestCase):
-    def test_miniapp_uses_shared_tokens(self):
-        base = _read("templates", "base.html")
-        self.assertIn("static/brand.css", base)
-        template = _read("templates", "miniapp.html")
-        self.assertIn('{% extends "base.html" %}', template)
-        self.assertIn("brand_wordmark", template)
-        self.assertIn("brand_tagline", template)
-        self.assertNotIn("toktracker Mini-App", template)
+class TestMiniAppRemoval(unittest.TestCase):
+    """Die Mini-App (Template + Assets) wurde vollständig entfernt."""
 
-    def test_miniapp_keeps_legacy_storage_key(self):
-        script = _read("static", "miniapp.js")
-        self.assertIn('"toktracker_admin_token"', script)
+    def test_miniapp_assets_are_deleted(self):
+        for parts in (
+            ("templates", "miniapp.html"),
+            ("static", "miniapp.js"),
+            ("static", "miniapp.css"),
+        ):
+            with self.subTest(asset="/".join(parts)):
+                self.assertFalse(
+                    os.path.exists(os.path.join(ROOT, *parts)),
+                    f"{'/'.join(parts)} existiert noch",
+                )
 
-    def test_miniapp_is_dark_only(self):
-        styles = _read("static", "miniapp.css")
-        self.assertNotIn('[data-theme="light"]', styles)
+    def test_owned_templates_have_no_miniapp_references(self):
+        import re
+
+        targets = [
+            ("templates", name)
+            for name in ("login.html", "public.html", "landing.html", "site_analytics.html")
+        ]
+        partials_dir = os.path.join(ROOT, "templates", "partials")
+        targets += [
+            ("templates", "partials", name)
+            for name in sorted(os.listdir(partials_dir))
+            if name.endswith(".html")
+        ]
+        offenders = []
+        for parts in targets:
+            if re.search(r"miniapp|mini-app", _read(*parts), re.IGNORECASE):
+                offenders.append("/".join(parts))
+        self.assertEqual(offenders, [], "Mini-App-Referenzen: " + ", ".join(offenders))
+
+    def test_analytics_has_no_retired_login_or_challenge_ui(self):
+        import re
+
+        for parts in (
+            ("templates", "site_analytics.html"),
+            ("static", "site_analytics.js"),
+        ):
+            with self.subTest(asset="/".join(parts)):
+                self.assertIsNone(
+                    re.search(
+                        r"miniapp|mini-app|2fa|recent_challenges|renderChallengesTable|tbodyChallenges",
+                        _read(*parts),
+                        re.IGNORECASE,
+                    )
+                )
 
 
 class TestGlobalDesignSystem(unittest.TestCase):

@@ -151,7 +151,7 @@ def record_bot_session(
     details_json: Optional[str] = None,
 ) -> None:
     """
-    Protokolliert Interaktionen und Sessions mit dem Telegram-Bot und der Mini-App.
+    Protokolliert Web-Login- und Telegram-Bot-Sessions.
     Aktualisiert bestehende offene Sessions oder legt neue an.
     """
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

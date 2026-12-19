@@ -148,7 +148,6 @@
         renderPathsTable(data.paths || [], totalViews);
         renderRecentViewsTable(data.recent_views || []);
         renderBotSessionsTable(botSessions);
-        renderChallengesTable(data.recent_challenges || []);
         renderWorkersTable(workers);
         renderUsersTable(data.telegram_users || []);
     }
@@ -393,13 +392,12 @@
         if (!tbody) return;
 
         if (sessions.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--text-muted);">Keine Bot- oder Mini-App Sessions vorhanden.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--text-muted);">Keine Web- oder Bot-Sessions vorhanden.</td></tr>`;
             return;
         }
 
         tbody.innerHTML = sessions.map(s => {
-            const isMiniApp = s.session_type === "miniapp";
-            const typeLabel = isMiniApp ? "📱 Mini-App (Legacy)" : "🔑 2FA Login-Challenge";
+            const typeLabel = s.session_type === "web_login" ? "🔐 Web-Login" : "🤖 Bot-/Legacy-Session";
             const userLabel = s.username ? `@${escapeHtml(s.username)}` : (s.first_name ? escapeHtml(s.first_name) : `ID: ${s.telegram_id || "-"}`);
             const statusClass = s.status === "admin" ? "status-badge-ok" : (s.status === "approved" ? "status-badge-ok" : "status-badge-redirect");
 
@@ -411,35 +409,6 @@
                     <td class="hide-sm"><span class="ip-hash-badge">${escapeHtml((s.client_ip_hash || "").substring(0, 10))}…</span></td>
                     <td class="hide-md" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(s.created_at || "-")}</td>
                     <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(s.last_active_at || "-")}</td>
-                </tr>
-            `;
-        }).join("");
-    }
-
-    // Tabelle: 2FA Challenges
-    function renderChallengesTable(challenges) {
-        const tbody = document.getElementById("tbodyChallenges");
-        if (!tbody) return;
-
-        if (challenges.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 20px; color: var(--text-muted);">Keine offenen 2FA-Challenges vorhanden.</td></tr>`;
-            return;
-        }
-
-        tbody.innerHTML = challenges.map(c => {
-            const st = (c.status || "pending").toLowerCase();
-            const badgeClass = st === "approved" || st === "consumed" ? "status-badge-ok" : (st === "rejected" ? "status-badge-err" : "status-badge-redirect");
-            const created = formatTime(new Date((c.created_at || 0) * 1000).toLocaleTimeString("de-DE"));
-            const expires = formatTime(new Date((c.expires_at || 0) * 1000).toLocaleTimeString("de-DE"));
-
-            return `
-                <tr>
-                    <td><span class="${badgeClass}">${escapeHtml(st.toUpperCase())}</span></td>
-                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(c.client_info || "-")}</td>
-                    <td style="color: #10b981; font-weight: 700;">${escapeHtml(c.admin_label || "-")}</td>
-                    <td>${escapeHtml(String(c.attempts ?? 0))}</td>
-                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(created)}</td>
-                    <td class="hide-sm" style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(expires)}</td>
                 </tr>
             `;
         }).join("");

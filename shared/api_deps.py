@@ -195,7 +195,7 @@ def resolve_access_payload(
 
     raise HTTPException(
         status_code=401,
-        detail="Nicht autorisiert. Bitte unter /login per Telegram authentifizieren oder gültigen X-API-Key übergeben.",
+        detail="Nicht autorisiert. Bitte lokal unter /login anmelden oder einen gültigen X-API-Key übergeben.",
     )
 
 

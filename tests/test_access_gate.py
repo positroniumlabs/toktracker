@@ -2,7 +2,8 @@
 Tests für die Zugriffssperre (ACCESS_GATE=whitelist).
 
 Die Sperre ist die äußerste Middleware: Nicht freigeschaltete Besucher sehen nur
-Login, statische Assets, /api/health und die Mini-App-Redirects (Legacy).
+Login, statische Assets und /api/health. Entfernte Mini-App-/Telegram-Login-Pfade
+antworten dagegen generell mit 404 (siehe TestRetiredPathsReturn404).
 """
 
 try:  # Testumgebung (isolierte DB/Secrets) vor App-Imports setzen
@@ -22,7 +23,7 @@ from shared.auth_store import AdminAuthManager, admin_auth_manager
 from shared.config import config
 
 GATED_PAGES = ("/", "/public", "/panel", "/admin", "/stats", "/donor-radar", "/chat-intelligence", "/site-analytics")
-GATED_APIS = ("/api/overview", "/api/public/overview", "/api/analytics", "/api/battles", "/api/miniapp/data")
+GATED_APIS = ("/api/overview", "/api/public/overview", "/api/analytics", "/api/battles")
 PUBLIC_PATHS = ("/login", "/api/health", "/api/auth/me", "/robots.txt", "/static/style.css", "/pictures/bot_avatar.jpg")
 
 
@@ -69,14 +70,15 @@ class TestGateBlocksAnonymous(GateTestCase):
         self.assertEqual(params.get("next"), ["/chat-intelligence?period=7d"])
 
     async def test_apis_return_401_json(self):
-        with patch.object(config, "miniapp_enabled", True):
-            for path in GATED_APIS:
-                with self.subTest(path=path):
-                    res = await self.client.get(path, headers={"Accept": "application/json"})
-                    self.assertEqual(res.status_code, 401)
-                    body = res.json()
-                    self.assertTrue(body.get("access_gate"))
-                    self.assertIn("freigeschaltet", body.get("detail", ""))
+        for path in GATED_APIS:
+            with self.subTest(path=path):
+                res = await self.client.get(path, headers={"Accept": "application/json"})
+                self.assertEqual(res.status_code, 401)
+                body = res.json()
+                self.assertTrue(body.get("access_gate"))
+                self.assertIn("freigeschaltet", body.get("detail", ""))
+                # Die Meldung verweist auf die lokale Konto-Anmeldung, nicht auf Telegram.
+                self.assertNotIn("Telegram", body.get("detail", ""))
 
     async def test_public_paths_stay_reachable(self):
         for path in PUBLIC_PATHS:
@@ -84,10 +86,25 @@ class TestGateBlocksAnonymous(GateTestCase):
                 res = await self.client.get(path)
                 self.assertEqual(res.status_code, 200, f"{path} -> {res.status_code}")
 
-    async def test_frozen_miniapp_redirect_is_exempt(self):
-        res = await self.client.get("/miniapp")
-        self.assertEqual(res.status_code, 302)
-        self.assertIn("/login", res.headers["location"])
+    async def test_retired_miniapp_and_telegram_login_paths_return_404(self):
+        # Entfernte Pfade sind nicht mehr exempt: Die App antwortet mit 404,
+        # statt auf /login umzuleiten oder mit 401 zu antworten.
+        for path in (
+            "/miniapp",
+            "/webapp",
+            "/app",
+            "/api/miniapp/data",
+            "/api/miniapp/auth/status",
+            "/api/auth/telegram/request",
+            "/api/auth/telegram/poll",
+            "/api/auth/telegram/verify",
+            "/api/auth/telegram/widget",
+            "/api/auth/telegram/widget-callback",
+        ):
+            with self.subTest(path=path):
+                res = await self.client.get(path, follow_redirects=False)
+                self.assertEqual(res.status_code, 404)
+                self.assertNotIn("location", {k.lower() for k in res.headers})
 
     async def test_robots_and_noindex_header(self):
         robots = await self.client.get("/robots.txt")
@@ -225,13 +242,33 @@ class TestGateLandingPage(unittest.IsolatedAsyncioTestCase):
 
 class TestGateHelpers(unittest.TestCase):
     def test_exempt_paths(self):
-        for path in ("/login", "/api/auth/me", "/api/auth/telegram/verify", "/api/miniapp/auth/status", "/api/health"):
+        for path in ("/login", "/logout", "/api/auth/password", "/api/auth/me", "/api/auth/logout", "/api/health"):
             self.assertTrue(access_gate.is_exempt_path(path), path)
         self.assertTrue(access_gate.is_exempt_path("/static/common.js"))
 
+    def test_retired_paths_are_not_exempt(self):
+        # Mini-App- und Telegram-Login-Pfade sind nach der Entfernung nicht
+        # mehr von der Zugriffssperre ausgenommen (die App antwortet 404).
+        for path in (
+            "/miniapp",
+            "/webapp",
+            "/app",
+            "/api/auth/telegram/request",
+            "/api/auth/telegram/verify",
+            "/api/auth/telegram/poll",
+            "/api/auth/telegram/widget",
+            "/api/auth/telegram/widget-callback",
+            "/api/miniapp/auth",
+            "/api/miniapp/auth/status",
+            "/api/miniapp/auth/request_otp",
+            "/api/miniapp/auth/verify_otp",
+            "/api/miniapp/auth/logout",
+        ):
+            self.assertFalse(access_gate.is_exempt_path(path), path)
+
     def test_data_paths_are_gated(self):
         with patch.object(config, "landing_page_enabled", False):
-            for path in ("/", "/public", "/api/public/overview", "/api/overview", "/api/miniapp/data", "/admin"):
+            for path in ("/", "/public", "/api/public/overview", "/api/overview", "/admin"):
                 self.assertFalse(access_gate.is_exempt_path(path), path)
 
     def test_landing_page_is_exempt_when_enabled(self):

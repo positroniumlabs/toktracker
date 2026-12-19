@@ -1,11 +1,10 @@
 """
-Tests für die Auth-Härtung: Challenge-Sperre nach Fehlversuchen, Client-Token-Bindung,
-Token-Manipulation und abgelaufene Sessions.
+Tests für die Auth-Härtung: Token-Manipulation, abgelaufene Sessions und
+Epoch-Bindung.
 
-Aktueller Vertrag (Working Tree):
-- ``verify_code`` und ``poll_challenge`` benötigen challenge_id UND client_token.
-- Falsche/fehlende Tokens dürfen eine Challenge niemals mutieren (keine Attempts,
-  kein Statuswechsel, kein Consume).
+Aktueller Vertrag (Working Tree, nach Entfernung der Telegram-Web-Logins):
+- Die Challenge-APIs (``verify_code``/``poll_challenge``) sind entfernt; übrig
+  bleiben Session-Token mit gültigem persistentem Epoch.
 - Sessions benötigen einen gültigen persistenten Epoch.
 """
 
@@ -50,107 +49,6 @@ def _decode(token: str) -> dict:
     body = token.rsplit(".", 1)[0]
     raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
     return json.loads(raw.decode("utf-8"))
-
-
-def _new_challenge():
-    challenge = admin_auth_manager.create_challenge(client_info="unittest")
-    return challenge["challenge_id"], challenge["client_token"], challenge
-
-
-class TestChallengeLocking(unittest.TestCase):
-    def test_wrong_code_locks_challenge(self):
-        cid, token, _ch = _new_challenge()
-
-        for _ in range(admin_auth_manager.MAX_CODE_ATTEMPTS):
-            self.assertIsNone(
-                admin_auth_manager.verify_code("000000", challenge_id=cid, client_token=token)
-            )
-
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "locked")
-
-    def test_locked_challenge_rejects_correct_code(self):
-        cid, token, ch = _new_challenge()
-        for _ in range(admin_auth_manager.MAX_CODE_ATTEMPTS):
-            admin_auth_manager.verify_code("000000", challenge_id=cid, client_token=token)
-
-        self.assertIsNone(
-            admin_auth_manager.verify_code(ch["code"], challenge_id=cid, client_token=token)
-        )
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "locked")
-
-    def test_correct_code_consumes_challenge(self):
-        cid, token, ch = _new_challenge()
-        label = admin_auth_manager.verify_code(ch["code"], challenge_id=cid, client_token=token)
-        self.assertIsNotNone(label)
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "consumed")
-
-    def test_attempts_are_counted(self):
-        cid, token, _ch = _new_challenge()
-        admin_auth_manager.verify_code("000000", challenge_id=cid, client_token=token)
-        admin_auth_manager.verify_code("000000", challenge_id=cid, client_token=token)
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["attempts"], 2)
-
-
-class TestClientTokenBinding(unittest.TestCase):
-    """Falsche oder fehlende Tokens duerfen eine Challenge niemals mutieren."""
-
-    def test_verify_without_credentials_returns_none(self):
-        cid, token, ch = _new_challenge()
-        # Weder challenge_id noch client_token
-        self.assertIsNone(admin_auth_manager.verify_code(ch["code"]))
-        # Nur challenge_id
-        self.assertIsNone(admin_auth_manager.verify_code(ch["code"], challenge_id=cid))
-        # Nur client_token
-        self.assertIsNone(admin_auth_manager.verify_code(ch["code"], client_token=token))
-
-        # Die Challenge muss unveraendert sein: kein Attempt, kein Statuswechsel.
-        poll = admin_auth_manager.poll_challenge(cid, token)
-        self.assertEqual(poll["status"], "pending")
-        self.assertEqual(poll["attempts"], 0)
-
-    def test_wrong_client_token_does_not_count_attempts(self):
-        cid, token, _ch = _new_challenge()
-        wrong_token = "angreifer-token-" + "x" * 24
-        for _ in range(admin_auth_manager.MAX_CODE_ATTEMPTS + 2):
-            self.assertIsNone(
-                admin_auth_manager.verify_code("000000", challenge_id=cid, client_token=wrong_token)
-            )
-
-        # Trotz ueber MAX_CODE_ATTEMPTS falscher Tokens: keine Sperre, keine Attempts.
-        poll = admin_auth_manager.poll_challenge(cid, token)
-        self.assertEqual(poll["status"], "pending")
-        self.assertEqual(poll["attempts"], 0)
-
-    def test_wrong_client_token_cannot_consume_approved_challenge(self):
-        cid, token, _ch = _new_challenge()
-        admin_auth_manager.approve_challenge(cid, admin_label="admin_test_bot")
-        wrong_token = "angreifer-token-" + "y" * 24
-
-        self.assertEqual(
-            admin_auth_manager.poll_challenge(cid, wrong_token)["status"], "unauthorized"
-        )
-        # Die Freigabe muss weiterhin abrufbar sein (nicht konsumiert).
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "approved")
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "consumed")
-
-    def test_poll_without_client_token_is_unauthorized(self):
-        cid, token, _ch = _new_challenge()
-        self.assertEqual(admin_auth_manager.poll_challenge(cid)["status"], "unauthorized")
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, "")["status"], "unauthorized")
-        # Challenge unveraendert:
-        self.assertEqual(admin_auth_manager.poll_challenge(cid, token)["status"], "pending")
-
-    def test_token_of_other_challenge_is_rejected(self):
-        cid_a, token_a, _ch_a = _new_challenge()
-        cid_b, _token_b, _ch_b = _new_challenge()
-        # Token von Challenge B darf Challenge A weder pollen noch verifizieren.
-        self.assertEqual(admin_auth_manager.poll_challenge(cid_a, _token_b)["status"], "unauthorized")
-        self.assertIsNone(
-            admin_auth_manager.verify_code("000000", challenge_id=cid_a, client_token=_token_b)
-        )
-        poll = admin_auth_manager.poll_challenge(cid_a, token_a)
-        self.assertEqual(poll["status"], "pending")
-        self.assertEqual(poll["attempts"], 0)
 
 
 class TestSessionTokens(unittest.TestCase):
@@ -225,8 +123,8 @@ class TestSessionTokens(unittest.TestCase):
         self.assertIsNone(admin_auth_manager.verify_session_token(_sign(payload)))
 
     def test_delegated_session_ttl_is_one_hour(self):
-        # Sessions ohne telegram_id (OTP/Poll/Passwort-delegiert) laufen nach
-        # DELEGATED_SESSION_TTL_SECONDS ab, nicht nach der Standard-Session-TTL.
+        # Delegierte Sessions (ENV-Fallback ohne telegram_id/web_user_id) laufen
+        # nach DELEGATED_SESSION_TTL_SECONDS ab, nicht nach der Standard-Session-TTL.
         token = admin_auth_manager.create_session_token(admin_label="delegated")
         payload = _decode(token)
         self.assertNotIn("telegram_id", payload)

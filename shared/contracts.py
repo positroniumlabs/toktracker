@@ -28,10 +28,6 @@ KEY_EULER_FALLBACK_UNTIL = "tt:ratelimit:euler_fallback_until"  # Unix-Timestamp
 LOCK_BOT = "tt:lock:bot:leader"
 LOCK_SCHEDULER = "tt:lock:scheduler:leader"
 
-# Auth Challenges
-PREFIX_AUTH_CHALLENGE = "tt:auth:challenge:"   # tt:auth:challenge:<cid> -> JSON
-KEY_AUTH_RECENT_LIST = "tt:auth:recent"        # Redis List von challenge_ids
-
 # Live-Alert Stream-URLs (kurzlebiger Cache pro Session für VLC/.m3u & Kopier-Button)
 PREFIX_ALERT_STREAMS = "tt:alert:streams:"     # tt:alert:streams:<session_id> -> JSON
 

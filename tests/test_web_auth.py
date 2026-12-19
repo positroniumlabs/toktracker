@@ -224,18 +224,24 @@ class TestWebLoginEndpoint(unittest.IsolatedAsyncioTestCase):
             admin_auth_manager.DELEGATED_SESSION_TTL_SECONDS,
         )
 
-    async def test_login_page_requires_real_telegram_configuration(self):
+    async def test_login_page_has_no_telegram_widget_and_keeps_local_login(self):
+        # Telegram-OAuth-/OTP-Web-Login wurde vollständig entfernt; die Seite
+        # darf das Widget unabhängig von der Bot-Konfiguration nie mehr
+        # ausliefern, der lokale Passwort-Login bleibt erhalten.
         with patch.object(config, "telegram_bot_username", ""), patch.object(config, "telegram_bot_token", ""):
             res = await self.client.get("/login")
         self.assertEqual(res.status_code, 200)
         self.assertIn('id="formLocalLogin"', res.text)
-        self.assertIn("Telegram-Login ist nicht vollständig konfiguriert", res.text)
         self.assertNotIn("data-telegram-login", res.text)
+        self.assertNotIn("telegram-widget.js", res.text)
+        self.assertNotIn("onTelegramAuth", res.text)
 
         with patch.object(config, "telegram_bot_username", "real_bot"), patch.object(config, "telegram_bot_token", "token"):
             res = await self.client.get("/login")
-        self.assertIn('data-telegram-login="real_bot"', res.text)
-        self.assertIn('data-onauth="onTelegramAuth(user)"', res.text)
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('id="formLocalLogin"', res.text)
+        self.assertNotIn("data-telegram-login", res.text)
+        self.assertNotIn('data-onauth="onTelegramAuth(user)"', res.text)
 
     async def test_legacy_password_form_remains_available_during_migration(self):
         with patch.object(config, "admin_password", "legacy-password-123"):

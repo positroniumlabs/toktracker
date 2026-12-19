@@ -242,10 +242,12 @@ class TestApiRoleMatrix(ApiRoleTestCase):
             with self.subTest(path=path):
                 self.assertEqual((await self.client.get(path, headers=headers)).status_code, 200)
 
-    async def test_miniapp_status_exposes_permissions(self):
+    async def test_auth_me_exposes_permissions(self):
+        # Früher über /api/miniapp/auth/status geprüft; dieser Endpunkt ist mit
+        # der Mini-App entfernt. /api/auth/me liefert dieselbe Identitäts- und
+        # Rechte-Antwort (gleiche _identity_from_session-Logik).
         headers = self.headers(ROLE_MODERATOR)
-        with patch.object(config, "miniapp_enabled", True):
-            res = await self.client.get("/api/miniapp/auth/status", headers=headers)
+        res = await self.client.get("/api/auth/me", headers=headers)
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["role"], ROLE_MODERATOR)

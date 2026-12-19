@@ -3,15 +3,18 @@ TokTracker - Zugriffssperre (Access Gate).
 
 Solange `ACCESS_GATE=whitelist` gesetzt ist, sind nur folgende Flächen öffentlich:
 
-* Login- und Logout-Seite sowie die Telegram-/Mini-App-Login-Endpunkte
-  (sonst käme niemand mehr an eine Session),
+* Login- und Logout-Seite sowie die lokalen Auth-Endpunkte
+  (`/api/auth/password`, `/api/auth/me`, `/api/auth/logout`) – sonst käme
+  niemand mehr an eine Session,
+* die öffentlichen Konto-Pfade (`/account/request`, `/account/setup` und die
+  zugehörigen APIs),
 * statische Assets (`/static`, `/pictures`),
-* `/api/health` und `/robots.txt`,
-* die Mini-App-Redirects (`/miniapp`, `/app`, `/webapp`) und die
-  Legacy-Login-Endpunkte der eingefrorenen Mini-App.
+* `/api/health` und `/robots.txt`.
 
 Alles andere — auch `/`, `/public` und sämtliche Daten-APIs — erfordert eine
 gültige Session (Rolle `admin` oder `is_allowed`) oder einen gültigen API-Key.
+Entfernte Telegram-Mini-App- und Telegram-Login-Pfade sind hier bewusst
+NICHT mehr exempt; sie beantwortet die App in `app.py` generell mit 404.
 Die Logik ist bewusst hier gebündelt und frei von FastAPI-Abhängigkeiten, damit
 sie ohne Server getestet werden kann.
 """
@@ -30,34 +33,20 @@ EXEMPT_PATHS = frozenset({
     "/logout",
     "/account/request",
     "/account/setup",
-    "/miniapp",
-    "/app",
-    "/webapp",
     # Infrastruktur
     "/robots.txt",
     "/favicon.ico",
     "/api/health",
-    # Admin-Login (Browser + Telegram-Widget)
+    # Lokaler Login (Browser)
     "/api/auth/password",
     "/api/auth/me",
     "/api/auth/logout",
-    "/api/auth/telegram/request",
-    "/api/auth/telegram/verify",
-    "/api/auth/telegram/poll",
-    "/api/auth/telegram/widget",
-    "/api/auth/telegram/widget-callback",
     # Öffentliche Kontoanträge und Passwort-Setup (Admin-Aktionen bleiben
     # zusätzlich über require_permission(users.manage) geschützt).
     "/api/account-requests",
     "/api/v1/account-requests",
     "/api/account/setup",
     "/api/v1/account/setup",
-    # Mini-App-Login (Telegram initData / OTP)
-    "/api/miniapp/auth",
-    "/api/miniapp/auth/status",
-    "/api/miniapp/auth/request_otp",
-    "/api/miniapp/auth/verify_otp",
-    "/api/miniapp/auth/logout",
 })
 
 EXEMPT_PREFIXES = ("/static/", "/pictures/", "/go/")
