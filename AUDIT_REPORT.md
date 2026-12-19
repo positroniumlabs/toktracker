@@ -5,7 +5,9 @@
 **Art des Audits:** Read-only Code-, Architektur- und Konfigurationsreview mit statischen Prüfungen und isolierten, synthetischen Reproduktionen **(historischer Ausgangsstand)**  
 **Wichtig:** Dieser Bericht enthält keine Secrets und keine personenbezogenen Rohdaten aus dem Produktivbestand. Während der Audit-Phase wurden keine Anwendungsdateien verändert, kein Commit erstellt und kein Deployment durchgeführt. Die anschließende Umsetzung am selben Tag ist separat in **Abschnitt 11** dokumentiert.
 
-> **Lesehinweis – Implementierungsnachtrag vom 19. Dezember 2026:** Die Abschnitte 1–10 bewahren den ursprünglichen Befundstand bei HEAD `f9c381c` einschließlich der damaligen Empfehlungen und Positivfeststellungen. Sie beschreiben nicht mehr durchgehend den aktuellen Working Tree. Der aktuelle Umsetzungs-, Test- und Migrationsstand steht in [Abschnitt 11](#11-implementierungsnachtrag--umsetzung-und-verifikation).
+> **Lesehinweis – Implementierungsnachtrag vom 19. Dezember 2026:** Die Abschnitte 1–10 bewahren den ursprünglichen Befundstand bei HEAD `f9c381c` einschließlich der damaligen Empfehlungen und Positivfeststellungen. Sie beschreiben nicht mehr durchgehend den aktuellen Working Tree. Der damalige Umsetzungs-, Test- und Migrationsstand steht in [Abschnitt 11](#11-implementierungsnachtrag--umsetzung-und-verifikation); der finale produktive Stand ist im [Endbericht](./ENDBERICHT.md) dokumentiert.
+
+> **Finaler Produktivstand:** Die zwischenzeitlichen Aussagen zu noch ausstehendem Deployment und produktiven Migrationen sind durch den [Endbericht](./ENDBERICHT.md) überholt. Dort sind die tatsächlich angewendeten Migrationen, Deployment-Vorfälle, Backups und die abschließende produktive Verifikation dokumentiert.
 
 ---
 
@@ -578,6 +580,8 @@ Die dringendste Sicherheitskorrektur ist **F-01**. Die dringendste Datenkorrektu
 ---
 
 ## 11. Implementierungsnachtrag – Umsetzung und Verifikation
+
+> **Historischer Zwischenstand:** Die folgenden Angaben zu uncommitteten Änderungen, fehlendem Deployment und fehlender produktiver Migration beschreiben den Stand vor den Implementierungs- und Deployment-Commits. Der verbindliche Abschlussstand steht im [Endbericht](./ENDBERICHT.md).
 
 **Stand:** 19. Dezember 2026  
 **Basis:** Branch `stream`, Ausgangs-HEAD `f9c381c`, aktueller Working Tree weiterhin **uncommitted**  
